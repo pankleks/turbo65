@@ -177,7 +177,15 @@ void ShiftExpr (struct ExprDesc* Expr)
                 /* Evaluate the result */
                 switch (Tok) {
                     case TOK_SHL: Expr->IVal <<= Expr2.IVal; break;
-                    case TOK_SHR: Expr->IVal >>= Expr2.IVal; break;
+                    case TOK_SHR:
+                        if (IsSignUnsigned (ResultType)) {
+                            /* Only the bits of that type (a long of the host
+                            ** may have more)
+                            */
+                            Expr->IVal &= ExprBits == 32 ? 0xFFFFFFFFL : 0xFFFFL;
+                        }
+                        Expr->IVal >>= Expr2.IVal;
+                        break;
                     default: /* Shutup gcc */                break;
                 }
 
@@ -208,6 +216,7 @@ void ShiftExpr (struct ExprDesc* Expr)
             */
             if (Tok == TOK_SHR &&
                 IsClassInt (Expr->Type) &&
+                !IsTypeFragBitField (Expr->Type) &&     /* Has a shift of its own */
                 SizeOf (Expr->Type) == SIZEOF_INT &&
                 ED_IsLVal (Expr) &&
                 ED_IsLocQuasiConst (Expr) &&

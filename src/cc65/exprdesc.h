@@ -362,6 +362,11 @@ static inline int ED_IsLoaded (const ExprDesc* Expr)
     return (Expr->Flags & E_LOADED) != 0;
 }
 
+int ED_IsNotLoaded (const ExprDesc* Expr);
+/* Return true if the expression is the content of an object that has not been
+** loaded into the primary yet.
+*/
+
 int ED_YetToLoad (const ExprDesc* Expr);
 /* Check if the expression is yet to be loaded somehow. */
 

@@ -43,6 +43,11 @@ typedef struct GenDesc {
 
 
 
+unsigned CG_OperandType (const Type* T);
+/* Code generator flags for an operand that is loaded: a bit-field with less
+** bits than an int is an int then.
+*/
+
 unsigned CG_AddrModeFlags (const ExprDesc* Expr);
 /* Return the addressing mode flags for the given expression */
 

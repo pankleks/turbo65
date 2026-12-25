@@ -141,6 +141,50 @@ static void CopyStruct (ExprDesc* LExpr, ExprDesc* RExpr)
 
 
 
+static int ValueUnused (const ExprDesc* Expr)
+/* Return true if the assignment just parsed is a statement of its own, so that
+** nobody asks for its value.
+*/
+{
+    return CurTok.Tok == TOK_SEMI && !ED_NeedsPrimary (Expr) && !ED_NeedsTest (Expr);
+}
+
+
+
+static void AssignedValue (const ExprDesc* Expr)
+/* The value of an assignment is that of the lhs after it. In the primary is the
+** result that was stored, which may have more bits.
+*/
+{
+    if (CheckedSizeOf (Expr->Type) < SIZEOF_LONG && !ValueUnused (Expr)) {
+        g_regint (CG_TypeOf (Expr->Type) | CF_FORCECHAR);
+    }
+}
+
+
+
+static unsigned OpAssignFlags (const GenDesc* Gen, const ExprDesc* Expr, unsigned Flags, const ExprDesc* Rhs)
+/* Adjust the lhs in the primary and return the flags for "op=" with a constant
+** rhs. For most operations the low bits of the result depend on the low bits of
+** the operands only, so the type of the lhs is good enough.
+*/
+{
+    if ((Gen->Func == g_div || Gen->Func == g_mod) &&
+        !(IsSignUnsigned (Expr->Type) && Rhs->IVal >= 0 &&
+          (SizeOf (Expr->Type) == SIZEOF_LONG || Rhs->IVal <= 0xFFFF)) &&
+        !(IsSignSigned (Expr->Type) && IsSignSigned (Rhs->Type) &&
+          SizeOf (Expr->Type) >= SizeOf (IntPromotion (Rhs->Type)))) {
+        Flags = g_typeadjust ((Flags & ~CF_FORCECHAR) | CF_PRIMARY, CG_OperandType (Rhs->Type) | CF_CONST);
+        Flags &= ~CF_CONST;
+        if ((Flags & CF_TYPEMASK) == CF_CHAR) {
+            Flags = (Flags & ~CF_TYPEMASK & ~CF_UNSIGNED) | CF_INT;
+        }
+    }
+    return Flags;
+}
+
+
+
 void DoIncDecBitField (ExprDesc* Expr, long Val, unsigned KeepResult)
 /* Process inc/dec for bit-field */
 {
@@ -183,7 +227,7 @@ void DoIncDecBitField (ExprDesc* Expr, long Val, unsigned KeepResult)
     g_and (Flags | CF_CONST, Mask);
 
     /* Do integral promotion without sign-extension if needed */
-    g_typecast (ChunkFlags | CF_UNSIGNED, Flags);
+    g_typecast (ChunkFlags | CF_UNSIGNED, Flags | CF_UNSIGNED);
 
     /* Shift it into the right position */
     g_asl (ChunkFlags | CF_CONST, Expr->Type->A.B.Offs);
@@ -364,12 +408,9 @@ static void OpAssignBitField (const GenDesc* Gen, ExprDesc* Expr, const char* Op
 
                 /* Adjust the types of the operands if needed */
                 if (Gen->Func == g_div || Gen->Func == g_mod) {
-                    unsigned AdjustedFlags = Flags;
-                    if (Expr->Type->A.B.Width < INT_BITS || IsSignSigned (Expr->Type)) {
-                        AdjustedFlags = (Flags & ~CF_UNSIGNED) | CF_CONST;
-                        AdjustedFlags = g_typeadjust (AdjustedFlags, CG_TypeOf (Expr2.Type) | CF_CONST);
-                    }
-                    Gen->Func (g_typeadjust (Flags, AdjustedFlags) | CF_CONST, Expr2.IVal);
+                    Gen->Func (g_typeadjust (CG_OperandType (Expr->Type) | CF_PRIMARY,
+                                             CG_OperandType (Expr2.Type) | CF_CONST) | CF_CONST,
+                               Expr2.IVal);
                 } else {
                     Gen->Func ((Flags & ~CF_FORCECHAR) | CF_CONST, Expr2.IVal);
                 }
@@ -386,15 +427,11 @@ static void OpAssignBitField (const GenDesc* Gen, ExprDesc* Expr, const char* Op
             LoadExpr (CF_NONE, &Expr2);
 
             /* Adjust the types of the operands if needed */
-            if (Gen->Func == g_div || Gen->Func == g_mod) {
-                unsigned AdjustedFlags = Flags;
-                if (Expr->Type->A.B.Width < INT_BITS || IsSignSigned (Expr->Type)) {
-                    AdjustedFlags = (Flags & ~CF_UNSIGNED) | CF_CONST;
-                    AdjustedFlags = g_typeadjust (AdjustedFlags, CG_TypeOf (Expr2.Type) | CF_CONST);
-                }
-                Gen->Func (g_typeadjust (Flags, AdjustedFlags), 0);
+            if (Gen->Func == g_asl || Gen->Func == g_asr) {
+                /* The type is the lhs's alone */
+                Gen->Func (CG_OperandType (Expr->Type), 0);
             } else {
-                Gen->Func (g_typeadjust (Flags, CG_TypeOf (Expr2.Type)), 0);
+                Gen->Func (g_typeadjust (CG_OperandType (Expr->Type), CG_OperandType (Expr2.Type)), 0);
             }
 
         } else {
@@ -413,7 +450,7 @@ static void OpAssignBitField (const GenDesc* Gen, ExprDesc* Expr, const char* Op
     g_and (Flags | CF_CONST, Mask);
 
     /* Do integral promotion without sign-extension if needed */
-    g_typecast (ChunkFlags | CF_UNSIGNED, Flags);
+    g_typecast (ChunkFlags | CF_UNSIGNED, Flags | CF_UNSIGNED);
 
     /* Shift it into the right position */
     g_asl (ChunkFlags | CF_CONST, Expr->Type->A.B.Offs);
@@ -571,6 +608,16 @@ static void OpAssignArithmetic (const GenDesc* Gen, ExprDesc* Expr, const char* 
                         }
                     }
                 }
+                if (Gen->Func == g_mul && CheckedSizeOf (Expr->Type) < SIZEOF_LONG) {
+                    /* Only the low bits of a longer constant count */
+                    Expr2.IVal = IsSignSigned (Expr->Type) ? (int16_t)Expr2.IVal : (uint16_t)Expr2.IVal;
+                }
+                Flags = OpAssignFlags (Gen, Expr, Flags, &Expr2);
+                if (SizeOf (Expr2.Type) < SIZEOF_LONG && (Flags & CF_TYPEMASK) == CF_INT &&
+                    (Flags & CF_UNSIGNED) != 0) {
+                    /* An unsigned operation sees a negative constant as unsigned */
+                    Expr2.IVal &= 0xFFFF;
+                }
                 Gen->Func (Flags | CF_CONST, Expr2.IVal);
             }
 
@@ -591,14 +638,22 @@ static void OpAssignArithmetic (const GenDesc* Gen, ExprDesc* Expr, const char* 
                 Flags |= CF_FORCECHAR;
             }
 
-            /* Adjust the types of the operands if needed */
-            Gen->Func (g_typeadjust (Flags, CG_TypeOf (Expr2.Type)), 0);
+            if (Gen->Func == g_asl || Gen->Func == g_asr) {
+                /* The type of a shift is that of the promoted lhs */
+                Gen->Func (CG_TypeOf (IntPromotion (Expr->Type)), 0);
+            } else {
+                /* Adjust the types of the operands if needed */
+                Gen->Func (g_typeadjust (Flags, CG_OperandType (Expr2.Type)), 0);
+            }
 
         }
     }
 
     /* Generate a store instruction */
     Store (Expr, 0);
+    if (Gen != 0) {
+        AssignedValue (Expr);
+    }
 
     /* Value is in primary as an rvalue */
     ED_FinalizeRValLoad (Expr);

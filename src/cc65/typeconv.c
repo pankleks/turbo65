@@ -55,6 +55,21 @@
 
 
 
+static void KeepVolatile (ExprDesc* Expr, const Type* OldType)
+/* A value of a new type that is not loaded yet: the object is still as volatile
+** as it was (the code generators want to know).
+*/
+{
+    if (ED_IsNotLoaded (Expr) && !IsTypeVoid (Expr->Type) &&
+        IsQualVolatile (OldType) != IsQualVolatile (Expr->Type)) {
+        Type* T = TypeDup (Expr->Type);
+        T->C ^= T_QUAL_VOLATILE;
+        Expr->Type = T;
+    }
+}
+
+
+
 static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
 /* Emit code to convert the given expression to a new type. */
 {
@@ -70,6 +85,10 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
     ** conversion void -> void.
     */
     if (IsTypeVoid (NewType)) {
+        if (ED_IsNotLoaded (Expr) && IsQualVolatile (OldType) && IsScalarType (OldType)) {
+            LoadExpr (CF_NONE, Expr);   /* That is an access, too */
+            ED_FinalizeRValLoad (Expr);
+        }
         ED_MarkExprAsRVal (Expr);     /* Never an lvalue */
         goto ExitPoint;
     }
@@ -105,8 +124,9 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
         ** what we support.
         ** If both sizes are equal, do also leave the value alone.
         ** If the new size is larger, we must convert the value.
+        ** A bit-field must be loaded as such in any case.
         */
-        if (NewBits > OldBits) {
+        if (NewBits > OldBits || (IsTypeFragBitField (OldType) && !IsTypeFragBitField (NewType))) {
             /* Load the value into the primary */
             LoadExpr (CF_NONE, Expr);
 
@@ -136,9 +156,10 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
 
         /* Check if the new datatype will have a smaller range. If it
         ** has a larger range, things are OK, since the value is
-        ** internally already represented by a long.
+        ** internally already represented by a long. Except for a negative
+        ** value that becomes unsigned.
         */
-        if (NewBits <= OldBits) {
+        if (NewBits <= OldBits || (Expr->IVal < 0 && !IsSignSigned (NewType))) {
             long OldVal = Expr->IVal;
 
             /* Cut the value to the new size */
@@ -152,7 +173,7 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
                 }
             }
 
-            if ((OldVal != Expr->IVal) && IS_Get (&WarnConstOverflow) && !Explicit) {
+            if (NewBits <= OldBits && (OldVal != Expr->IVal) && IS_Get (&WarnConstOverflow) && !Explicit) {
                 Warning ("Implicit conversion of constant overflows %d-bit destination", NewBits);
             }
         }
@@ -172,7 +193,10 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
         ** not equal, add conversion code. Be sure to convert chars
         ** correctly.
         */
-        if (OldBits != NewBits) {
+        if (OldBits != NewBits ||
+            (IsTypeFragBitField (OldType) && !IsTypeFragBitField (NewType)) ||
+            (NewBits == CHAR_BITS && IsClassInt (OldType) && IsClassInt (NewType) &&
+             IsSignSigned (OldType) != IsSignSigned (NewType))) {
 
             /* Load the value into the primary */
             LoadExpr (CF_NONE, Expr);
@@ -188,6 +212,7 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
 ExitPoint:
     /* The expression has always the new type */
     ReplaceType (Expr, NewType);
+    KeepVolatile (Expr, OldType);
 }
 
 
@@ -337,7 +362,9 @@ void TypeCast (ExprDesc* Expr)
                 /* If the new type has the same underlying presentation, just
                 ** use it to replace the old one.
                 */
+                const Type* OldType = Expr->Type;
                 ReplaceType (Expr, NewType);
+                KeepVolatile (Expr, OldType);
             } else if (IsCastType (Expr->Type)) {
                 /* Convert the value. The result has always the new type */
                 DoConversion (Expr, NewType, 1);

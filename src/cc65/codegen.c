@@ -1923,6 +1923,21 @@ void g_addeqlocal (unsigned flags, int Offs, unsigned long val)
 
 
 
+static void SignOfChar (unsigned flags)
+/* X is 0 and N the sign of the char in A: extend it to an int, if it is signed
+** and the value is used.
+*/
+{
+    if ((flags & (CF_UNSIGNED | CF_NOKEEP)) == 0) {
+        unsigned L = GetLocalLabel ();
+        AddCodeLine ("bpl %s", LocalLabelName (L));
+        AddCodeLine ("dex");
+        g_defcodelabel (L);
+    }
+}
+
+
+
 void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
 /* Emit += for the location with address in ax */
 {
@@ -1944,6 +1959,7 @@ void g_addeqind (unsigned flags, unsigned offs, unsigned long val)
             AddCodeLine ("clc");
             AddCodeLine ("adc (ptr1),y");
             AddCodeLine ("sta (ptr1),y");
+            SignOfChar (flags);
             break;
 
         case CF_INT:
@@ -2178,6 +2194,7 @@ void g_subeqind (unsigned flags, unsigned offs, unsigned long val)
             AddCodeLine ("sec");
             AddCodeLine ("sbc #$%02X", (unsigned char)val);
             AddCodeLine ("sta (ptr1),y");
+            SignOfChar (flags);
             break;
 
         case CF_INT:
@@ -2874,22 +2891,20 @@ void g_div (unsigned flags, unsigned long val)
             return;
         }
 
-        /* Check if we can afford using shift instead of multiplication at the
-        ** cost of code size */
-        if (p2 == 0 || (p2 > 0 && IS_Get (&CodeSizeFactor) >= (Negation ? 200 : 170))) {
+        /* A shift is not larger than the call of the division routine, or by
+        ** a few bytes only, and many times faster.
+        */
+        if (p2 == 0 || (p2 > 0 && IS_Get (&CodeSizeFactor) >= 100)) {
             /* Generate a conditional shift instead */
             if (p2 > 0) {
                 unsigned int  DoShiftLabel = GetLocalLabel ();
-                unsigned int  EndLabel     = GetLocalLabel ();
-                unsigned long MaskedVal    = Negation ? val : NegatedVal;
 
-                /* GitHub #169 - if abs(expr) < abs(val), the result is always 0.
-                ** First, check whether expr >= 0 and skip to the shift if true.
+                /* The shift rounds down, the division towards zero. For a
+                ** negative expr abs(val)-1 must be added before the shift.
                 */
                 switch (flags & CF_TYPEMASK) {
                 case CF_CHAR:
                     if (flags & CF_FORCECHAR) {
-                        MaskedVal &= 0xFF;
                         AddCodeLine ("cmp #$00");
                         AddCodeLine ("bpl %s", LocalLabelName (DoShiftLabel));
                         break;
@@ -2897,13 +2912,11 @@ void g_div (unsigned flags, unsigned long val)
                     /* FALLTHROUGH */
 
                 case CF_INT:
-                    MaskedVal &= 0xFFFF;
                     AddCodeLine ("cpx #$00");
                     AddCodeLine ("bpl %s", LocalLabelName (DoShiftLabel));
                     break;
 
                 case CF_LONG:
-                    MaskedVal &= 0xFFFFFFFF;
                     AddCodeLine ("ldy sreg+1");
                     AddCodeLine ("bpl %s", LocalLabelName (DoShiftLabel));
                     break;
@@ -2912,31 +2925,13 @@ void g_div (unsigned flags, unsigned long val)
                     typeerror (flags);
                     break;
                 }
-                /* Second, check whether expr <= -asb(val) and skip to the
-                ** shift if true. The original content of expr has to be saved
-                ** before the checking comparison and restored after that, as
-                ** the content in Primary register will be destroyed.
-                ** The result of the comparison is a boolean. We can store
-                ** it in the Carry flag with a LSR and branch on it later.
-                */
-                g_save (flags);
-                g_le (flags | CF_UNSIGNED, MaskedVal);
-                AddCodeLine ("lsr a");
-                g_restore (flags);
-                AddCodeLine ("bcs %s", LocalLabelName (DoShiftLabel));
-
-                /* The result is 0. We can just load 0 and skip the shifting. */
-                g_getimmed (flags | CF_ABSOLUTE, 0, 0);
-
-                /* TODO: replace with BEQ? Would it be optimized? */
-                g_jump (EndLabel);
+                g_inc (flags, (1UL << p2) - 1);
 
                 /* Do the shift. The sign of the result may need to be corrected
                 ** later.
                 */
                 g_defcodelabel (DoShiftLabel);
                 g_asr (flags, p2);
-                g_defcodelabel (EndLabel);
             }
 
             /* Negate the result as long as val < 0, even if val == -1 and no
@@ -3233,7 +3228,14 @@ void g_asr (unsigned flags, unsigned long val)
         switch (flags & CF_TYPEMASK) {
             case CF_CHAR:
                 if (flags & CF_FORCECHAR) {
-                    val &= 7;
+                    if (val >= 8) {
+                        /* No bit is left, or the sign only */
+                        if ((flags & CF_UNSIGNED) != 0) {
+                            AddCodeLine ("lda #$00");
+                            return;
+                        }
+                        val = 7;
+                    }
                     if ((flags & CF_UNSIGNED) != 0) {
                         /* Instead of `val` right shifts, we can also do `9 - val` left rotates
                         ** and a mask.  This saves 3 bytes and 8 cycles for `val == 7` and
@@ -3415,7 +3417,10 @@ void g_asl (unsigned flags, unsigned long val)
         switch (flags & CF_TYPEMASK) {
             case CF_CHAR:
                 if ((flags & CF_FORCECHAR) != 0) {
-                    val &= 7;
+                    if (val >= 8) {
+                        AddCodeLine ("lda #$00");
+                        return;
+                    }
                     /* Large shifts are faster and smaller with ROR.  See g_asr for detailed
                     ** byte and cycle counts.
                     */

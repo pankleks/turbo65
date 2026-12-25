@@ -237,6 +237,16 @@ void MarkedExprWithCheck (void (*Func) (ExprDesc*), ExprDesc* Expr)
 
 
 
+unsigned CG_OperandType (const Type* T)
+/* Code generator flags for an operand that is loaded: a bit-field with less
+** bits than an int is an int then.
+*/
+{
+    return CG_TypeOf (IsTypeFragBitField (T) ? IntPromotion (T) : T);
+}
+
+
+
 static unsigned typeadjust (ExprDesc* lhs, const ExprDesc* rhs, int NoPush)
 /* Adjust the two values for a binary operation. lhs is expected on stack or
 ** to be constant, rhs is expected to be in the primary register or constant.
@@ -255,7 +265,7 @@ static unsigned typeadjust (ExprDesc* lhs, const ExprDesc* rhs, int NoPush)
     const Type* rhst = rhs->Type;
 
     /* Generate type adjustment code if needed */
-    ltype = CG_TypeOf (lhst);
+    ltype = CG_OperandType (lhst);
     if (ED_IsConstAbsInt (lhs) && ltype == CF_INT && lhs->IVal >= 0 && lhs->IVal < 256) {
         /* If the lhs is a int constant that fits in an unsigned char, use unsigned char.
         ** g_typeadjust will either promote this to int or unsigned int as appropriate
@@ -263,18 +273,21 @@ static unsigned typeadjust (ExprDesc* lhs, const ExprDesc* rhs, int NoPush)
         */
         ltype = CF_CHAR | CF_UNSIGNED;
     }
-    if (ED_IsLocNone (lhs)) {
+    /* (With the lhs on stack both values were loaded, constants too: a comparison
+    ** whose result is known, for example. They must be converted.)
+    */
+    if (ED_IsLocNone (lhs) && NoPush) {
         ltype |= CF_CONST;
     }
     if (NoPush) {
         /* Value is in primary register*/
         ltype |= CF_PRIMARY;
     }
-    rtype = CG_TypeOf (rhst);
+    rtype = CG_OperandType (rhst);
     if (ED_IsConstAbsInt (rhs) && rtype == CF_INT && rhs->IVal >= 0 && rhs->IVal < 256) {
         rtype = CF_CHAR | CF_UNSIGNED;
     }
-    if (ED_IsLocNone (rhs)) {
+    if (ED_IsLocNone (rhs) && NoPush) {
         rtype |= CF_CONST;
     }
     flags = g_typeadjust (ltype, rtype);
@@ -1191,7 +1204,13 @@ static void Primary (ExprDesc* E)
             ** recursively.
             */
             NextToken ();
+            /* The value may be needed for what follows the parentheses, even
+            ** if that of the whole expression is not.
+            */
+            Flags = E->Flags & E_MASK_NEED;
+            E->Flags &= ~E_MASK_NEED;
             hie0 (E);
+            E->Flags = (E->Flags & ~E_MASK_NEED) | Flags;
             ConsumeRParen ();
             break;
 
@@ -2175,7 +2194,7 @@ static void hie_internal (const GenDesc* Ops,   /* List of generators */
 
         /* Get the lhs on stack */
         GetCodePos (&Mark1);
-        ltype = CG_TypeOf (Expr->Type);
+        ltype = CG_OperandType (Expr->Type);
         lconst = ED_IsConstAbs (Expr);
         if (lconst) {
             /* Constant value */
@@ -2220,6 +2239,15 @@ static void hie_internal (const GenDesc* Ops,   /* List of generators */
 
             /* Get the type of the result */
             Expr->Type = ArithmeticConvert (Expr->Type, Expr2.Type);
+
+            /* Unsigned operands have only the bits of that type (a long of the
+            ** host may have more).
+            */
+            if (IsSignUnsigned (Expr->Type)) {
+                unsigned long Mask = SizeOf (Expr->Type) == SIZEOF_LONG ? 0xFFFFFFFFUL : 0xFFFFUL;
+                Val1 &= Mask;
+                Val2 &= Mask;
+            }
 
             /* Handle the op differently for signed and unsigned types */
             switch (Tok) {
@@ -2289,7 +2317,7 @@ static void hie_internal (const GenDesc* Ops,   /* List of generators */
             ** operation because this allows for better code.
             */
             unsigned rtype = ltype | CF_CONST;
-            ltype = CG_TypeOf (Expr2.Type); /* Expr2 is now left */
+            ltype = CG_OperandType (Expr2.Type); /* Expr2 is now left */
             type = CF_CONST;
             if ((Gen->Flags & GEN_NOPUSH) == 0) {
                 g_push (ltype, 0);
@@ -2313,7 +2341,7 @@ static void hie_internal (const GenDesc* Ops,   /* List of generators */
             ** expects the lhs in the primary, remove the push of the primary
             ** now.
             */
-            unsigned rtype = CG_TypeOf (Expr2.Type);
+            unsigned rtype = CG_OperandType (Expr2.Type);
             type = 0;
             if (rconst) {
                 /* As above, but for the RHS. */
@@ -2389,7 +2417,7 @@ static void hie_compare (const GenDesc* Ops,    /* List of generators */
 
         /* Get the lhs on stack */
         GetCodePos (&Mark1);
-        ltype = CG_TypeOf (Expr->Type);
+        ltype = CG_OperandType (Expr->Type);
         if (ED_IsConstAbs (Expr)) {
             /* Numeric constant value */
             GetCodePos (&Mark2);
@@ -2540,8 +2568,8 @@ static void hie_compare (const GenDesc* Ops,    /* List of generators */
             RemoveCode (&Mark1);
 
             /* Determine if this is a signed or unsigned compare */
-            if (IsClassInt (Expr->Type) && IsSignSigned (Expr->Type) &&
-                IsClassInt (Expr2.Type) && IsSignSigned (Expr2.Type)) {
+            if (IsClassInt (Expr->Type) && IsClassInt (Expr2.Type) &&
+                IsSignSigned (ArithmeticConvert (Expr->Type, Expr2.Type))) {
 
                 /* Evaluate the result for signed operands */
                 signed long Val1 = Expr->IVal;
@@ -2558,9 +2586,15 @@ static void hie_compare (const GenDesc* Ops,    /* List of generators */
 
             } else {
 
-                /* Evaluate the result for unsigned operands */
-                unsigned long Val1 = Expr->IVal;
-                unsigned long Val2 = Expr2.IVal;
+                /* Evaluate the result for unsigned operands, with the bits
+                ** that they have in the program (a long of the host may have
+                ** more).
+                */
+                unsigned long Mask = (IsClassInt (Expr->Type) && SizeOf (Expr->Type) == SIZEOF_LONG) ||
+                                     (IsClassInt (Expr2.Type) && SizeOf (Expr2.Type) == SIZEOF_LONG) ?
+                                     0xFFFFFFFFUL : 0xFFFFUL;
+                unsigned long Val1 = Expr->IVal & Mask;
+                unsigned long Val2 = Expr2.IVal & Mask;
                 switch (Tok) {
                     case TOK_EQ: Expr->IVal = (Val1 == Val2);   break;
                     case TOK_NE: Expr->IVal = (Val1 != Val2);   break;
@@ -2701,8 +2735,13 @@ static void hie_compare (const GenDesc* Ops,    /* List of generators */
                 }
 
             } else {
-                unsigned rtype = CG_TypeOf (Expr2.Type) | (flags & CF_CONST);
+                unsigned rtype = CG_OperandType (Expr2.Type) | (flags & CF_CONST);
                 flags |= g_typeadjust (ltype, rtype);
+
+                /* An unsigned compare sees a negative constant as unsigned */
+                if (rconst && (flags & CF_UNSIGNED) != 0) {
+                    Expr2.IVal &= (flags & CF_TYPEMASK) == CF_LONG ? 0xFFFFFFFFL : 0xFFFFL;
+                }
             }
 
             /* If the comparison is made as unsigned types and the right is a
@@ -2802,6 +2841,7 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
 */
 {
     ExprDesc Expr2;
+    long Offs = 0;              /* Offset of an element that isn't added yet */
     unsigned flags;             /* Operation flags */
     CodeMark Mark;              /* Remember code position */
     const Type* lhst;           /* Type of left hand side */
@@ -3005,6 +3045,7 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
                 if (ED_IsLocQuasiConst (&Expr2)  &&
                     !IsTypeBitField (Expr2.Type) &&
                     rscale == 1                  &&
+                    !(IsClassInt (Expr->Type) && SizeOf (Expr->Type) > SIZEOF_INT) &&   /* Not a long sum */
                     IsRankChar (Expr2.Type)) {
                     /* Change the order back */
                     RemoveCode (&Mark);
@@ -3084,8 +3125,15 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
                 AddDone = -1;
             }
 
-            /* Generate code for the add */
-            g_inc (flags | CF_CONST, Expr2.IVal);
+            /* Generate code for the add. The offset of an element that a pointer
+            ** refers to can be added by the access, as that of a struct member.
+            */
+            if (DoArrayRef && IsClassPtr (lhst) && IsClassInt (rhst) &&
+                Expr2.IVal >= 0 && Expr2.IVal < 0xF0) {
+                Offs = Expr2.IVal;
+            } else {
+                g_inc (flags | CF_CONST, Expr2.IVal);
+            }
 
         } else {
 
@@ -3168,6 +3216,7 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
         */
         ED_IndExpr (Expr);
         Expr->Type = Indirect (Expr->Type);
+        Expr->IVal += Offs;
 
         /* An array element is actually a variable. So the rules for variables with
         ** respect to the reference type apply: If it's an array, it is virtually
@@ -3387,12 +3436,12 @@ static void parsesub (ExprDesc* Expr)
                     /* Do the subtraction */
                     g_dec (flags | CF_CONST, Expr2.IVal * rscale);
                 } else {
+                    /* Load rhs into the primary */
+                    LoadExpr (CF_NONE, &Expr2);
                     if (IsClassInt (lhst)) {
                         /* Adjust the types */
                         flags = typeadjust (Expr, &Expr2, 0);
                     }
-                    /* Load rhs into the primary */
-                    LoadExpr (CF_NONE, &Expr2);
                     g_scale (CG_TypeOf (rhst), rscale);
                     /* Generate code for the sub (the & is a hack here) */
                     g_sub (flags & ~CF_CONST, 0);
@@ -3424,12 +3473,12 @@ static void parsesub (ExprDesc* Expr)
                 /* Do the subtraction */
                 g_dec (flags | CF_CONST, Expr2.IVal * rscale);
             } else {
+                /* Load rhs into the primary */
+                LoadExpr (CF_NONE, &Expr2);
                 if (IsClassInt (lhst)) {
                     /* Adjust the types */
                     flags = typeadjust (Expr, &Expr2, 0);
                 }
-                /* Load rhs into the primary */
-                LoadExpr (CF_NONE, &Expr2);
                 g_scale (CG_TypeOf (rhst), rscale);
                 /* Generate code for the sub (the & is a hack here) */
                 g_sub (flags & ~CF_CONST, 0);
@@ -3898,6 +3947,20 @@ static void hieOr (ExprDesc *Expr)
 
 
 
+static int IsLargeStruct (ExprDesc* Expr)
+/* One of the two results of a ternary: if it is a struct that doesn't fit into
+** the primary, take its address and return true.
+*/
+{
+    if (IsClassStruct (Expr->Type) && GetStructReplacementType (Expr->Type) == Expr->Type) {
+        ED_AddrExpr (Expr);
+        return 1;
+    }
+    return 0;
+}
+
+
+
 static void hieQuest (ExprDesc* Expr)
 /* Parse the ternary operator */
 {
@@ -3910,6 +3973,7 @@ static void hieQuest (ExprDesc* Expr)
     int         Expr2IsNULL;    /* Expression 2 is a NULL pointer */
     int         Expr3IsNULL;    /* Expression 3 is a NULL pointer */
     Type*       ResultType;     /* Type of result */
+    int         LargeStruct;    /* The result is a struct in memory */
 
     /* Call the lower level eval routine */
     ExprWithCheck (hieOr, Expr);
@@ -3971,6 +4035,7 @@ static void hieQuest (ExprDesc* Expr)
         */
         ExprWithCheck (hie0, &Expr2);
         Expr2IsNULL = ED_IsNullPtrConstant (&Expr2);
+        IsLargeStruct (&Expr2);
         if (!IsTypeVoid (Expr2.Type)    &&
             ED_YetToLoad (&Expr2)       &&
             (!ConstantCond || !ED_IsConst (&Expr2))) {
@@ -3981,6 +4046,11 @@ static void hieQuest (ExprDesc* Expr)
             DoDeferred (SQP_KEEP_EXPR, &Expr2);
 
             ED_FinalizeRValLoad (&Expr2);
+
+            /* A bit-field was extracted by the load, it isn't one any more */
+            if (IsTypeBitField (Expr2.Type)) {
+                Expr2.Type = IntPromotion (Expr2.Type);
+            }
         } else {
             /* Constant subexpression could still have deferred inc/dec
             ** operations, so just flush their side-effects at this sequence
@@ -4018,6 +4088,7 @@ static void hieQuest (ExprDesc* Expr)
         */
         ExprWithCheck (hieQuest, &Expr3);
         Expr3IsNULL = ED_IsNullPtrConstant (&Expr3);
+        LargeStruct = IsLargeStruct (&Expr3);
         if (!IsTypeVoid (Expr3.Type)    &&
             ED_YetToLoad (&Expr3)       &&
             (!ConstantCond || !ED_IsConst (&Expr3))) {
@@ -4028,6 +4099,11 @@ static void hieQuest (ExprDesc* Expr)
             DoDeferred (SQP_KEEP_EXPR, &Expr3);
 
             ED_FinalizeRValLoad (&Expr3);
+
+            /* A bit-field was extracted by the load, it isn't one any more */
+            if (IsTypeBitField (Expr3.Type)) {
+                Expr3.Type = IntPromotion (Expr3.Type);
+            }
         } else {
             /* Constant subexpression could still have deferred inc/dec
             ** operations, so just flush their side-effects at this sequence
@@ -4148,6 +4224,11 @@ static void hieQuest (ExprDesc* Expr)
             g_defcodelabel (TrueLab);
             /* Set up the result expression type */
             ED_FinalizeRValLoad (Expr);
+            if (LargeStruct) {
+                /* The primary has the address of the struct */
+                ED_IndExpr (Expr);
+                ED_MarkExprAsRVal (Expr);
+            }
             /* Restore the original evaluation flags */
             Expr->Flags = (Expr->Flags & ~E_MASK_KEEP_RESULT) | Flags;
         } else {

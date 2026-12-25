@@ -516,9 +516,11 @@ void Compile (const char* FileName)
         Parse ();
 
         /* Reset the BSS segment name to its default; so that the below strcmp()
-        ** will work as expected, at the beginning of the list of variables
+        ** will work as expected, at the beginning of the list of variables.
+        ** The output must say so too: a #pragma bss-name left it elsewhere.
         */
         SetSegName (SEG_BSS, SEGNAME_BSS);
+        g_segname (SEG_BSS);
 
         /* Walk over all global symbols and generate code for uninitialized
         ** global variables.

@@ -34,12 +34,15 @@
 
 
 /* cc65 */
+#include "codeent.h"
 #include "codegen.h"
+#include "codeseg.h"
 #include "error.h"
 #include "expr.h"
 #include "exprdesc.h"
 #include "global.h"
 #include "loadexpr.h"
+#include "segments.h"
 
 
 
@@ -126,6 +129,7 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
         ** the high byte anyway and may therefore load just the low byte.
         */
         int AdjustBitField = 0;
+        unsigned First = 0;
         unsigned BitFieldFullWidthFlags = 0;
         if ((Flags & CF_TYPEMASK) == 0) {
             if (IsTypeFragBitField (Expr->Type)) {
@@ -168,6 +172,10 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
             if (!AdjustBitField) {
                 Flags |= CF_TEST;
             }
+        }
+
+        if (CS != 0) {
+            First = CS_GetEntryCount (CS->Code);
         }
 
         /* Load the content of Expr */
@@ -244,6 +252,13 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
                 Internal ("Invalid location in LoadExpr: 0x%04X", ED_GetLoc (Expr));
         }
 
+        /* Each access to a volatile object counts: tell the optimizer */
+        if (IsQualVolatile (Expr->Type)) {
+            for (; First < CS_GetEntryCount (CS->Code); ++First) {
+                CS_GetEntry (CS->Code, First)->Flags |= CEF_VOLATILE;
+            }
+        }
+
         /* Handle bit fields if necessary. The actual type may have been casted or converted,
         ** so be sure to always use unsigned ints for the operations.
         */
@@ -278,7 +293,7 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
         }
     }
 
-    if (ED_IsLVal (Expr) && IsQualVolatile (Expr->Type)) {
+    if (ED_IsNotLoaded (Expr) && IsQualVolatile (Expr->Type)) {
         /* Expression has had side effects */
         Expr->Flags |= E_SIDE_EFFECTS;
     }

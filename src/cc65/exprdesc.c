@@ -166,12 +166,23 @@ int ED_IsLocZP (const ExprDesc* Expr)
 
 
 
+int ED_IsNotLoaded (const ExprDesc* Expr)
+/* Return true if the expression is the content of an object that has not been
+** loaded into the primary yet. (The result of a cast is no lvalue, but may
+** still be such one.)
+*/
+{
+    return !ED_IsAddrExpr (Expr) && !ED_IsLocNone (Expr) && !ED_IsLocPrimary (Expr);
+}
+
+
+
 int ED_YetToLoad (const ExprDesc* Expr)
 /* Check if the expression needs to be loaded somehow. */
 {
     return ED_NeedsPrimary (Expr)   ||
            ED_YetToTest (Expr)      ||
-           (ED_IsLVal (Expr) && IsQualVolatile (Expr->Type));
+           (ED_IsNotLoaded (Expr) && IsQualVolatile (Expr->Type));
 }
 
 

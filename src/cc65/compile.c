@@ -67,6 +67,7 @@
 #include "staticassert.h"
 #include "typecmp.h"
 #include "symtab.h"
+#include "n816.h"
 
 
 
@@ -462,6 +463,8 @@ void Compile (const char* FileName)
         DefineNumericMacro ("__STDC_NO_VLA__", 1);
     }
 
+    N8_FileName = FileName;
+
     /* Create the base lexical level */
     EnterGlobalLevel ();
 
@@ -607,9 +610,15 @@ void FinishCompile (void)
 
             /* Function which is defined and referenced or extern */
             MoveLiteralPool (Entry->V.F.LitPool);
-            CS_MergeLabels (Entry->V.F.Seg->Code);
-            RunOpt (Entry->V.F.Seg->Code);
+            if (!N8) {
+                CS_MergeLabels (Entry->V.F.Seg->Code);
+                RunOpt (Entry->V.F.Seg->Code);
+            }
         }
+    }
+
+    if (N8 && ErrorCount == 0) {
+        N8_Finish ();
     }
 
     /* Output the literal pool */

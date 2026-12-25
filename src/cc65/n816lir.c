@@ -1,0 +1,1558 @@
+/* n816lir.c - 65816 code generator, part 5: the finished instructions: shorter, with the sizes of the registers, as text. n816.h */
+
+#include <stdlib.h>
+#include <string.h>
+
+/* common */
+#include "check.h"
+#include "xmalloc.h"
+
+/* cc65 */
+#include "asmlabel.h"
+#include "error.h"
+#include "n816.h"
+
+static Fn* F;                           /* the function in work */
+
+/*****************************************************************************/
+/*                                  helpers                                  */
+/*****************************************************************************/
+
+static int IsBranch (const Ins* I)
+{
+    return I->Op >= I_BRA && I->Op <= I_BVS;
+}
+
+static int IsEnd (const Ins* I)
+/* Does the code not go on behind it? */
+{
+    return I->Op == I_BRA || I->Op == I_RTS || I->Op == I_JMP || I->Op == I_JMPX;
+}
+
+static iop_t InverseBranch (iop_t Op)
+{
+    switch (Op) {
+        case I_BEQ: return I_BNE;
+        case I_BNE: return I_BEQ;
+        case I_BCC: return I_BCS;
+        case I_BCS: return I_BCC;
+        case I_BMI: return I_BPL;
+        case I_BPL: return I_BMI;
+        case I_BVC: return I_BVS;
+        default:    return I_BVC;
+    }
+}
+
+static void Insert (int At, Ins New)
+{
+    if (F->ICount == F->IMax) {
+        F->IMax = 2 * F->IMax + 16;
+        F->I = xrealloc (F->I, F->IMax * sizeof (Ins));
+    }
+    memmove (F->I + At + 1, F->I + At, (F->ICount - At) * sizeof (Ins));
+    F->I[At] = New;
+    ++F->ICount;
+}
+
+#define DELETED 255
+
+static void Compact (void)
+{
+    int I, N = 0;
+    for (I = 0; I < F->ICount; ++I) {
+        if (F->I[I].Op != DELETED) {
+            F->I[N++] = F->I[I];
+        }
+    }
+    F->ICount = N;
+}
+
+static int* LabelPos;                   /* instruction of each label */
+
+static void FindLabels (void)
+{
+    int I;
+    if (LabelPos == 0) {
+        LabelPos = xmalloc (0x10000 * sizeof (int));
+    }
+    for (I = 0; I < F->ICount; ++I) {
+        if (F->I[I].Op == I_LABEL) {
+            LabelPos[F->I[I].L & 0xFFFF] = I;
+        }
+    }
+}
+
+static int Target (int L)
+/* Where a jump to the label really ends */
+{
+    int N, I;
+    for (N = 0; N < 20; ++N) {
+        I = LabelPos[L & 0xFFFF];
+        while (I < F->ICount && F->I[I].Op == I_LABEL) {
+            ++I;
+        }
+        if (I < F->ICount && F->I[I].Op == I_BRA && F->I[I].L != L) {
+            L = F->I[I].L;
+        } else {
+            break;
+        }
+    }
+    /* of several labels at one place the first one */
+    I = LabelPos[L & 0xFFFF];
+    while (I > 0 && F->I[I - 1].Op == I_LABEL) {
+        --I;
+    }
+    return F->I[I].L;
+}
+
+static int UsesLabel (const Ins* I)
+{
+    return IsBranch (I) || I->Op == I_ADDR || I->Op == I_JMPX;
+}
+
+static int Jumps (void)
+/* Jumps to jumps, to the next instruction, code that is never reached, labels no one uses */
+{
+    static unsigned char Used[0x10000];
+    int I, J, Change = 0, Dead = 0;
+    FindLabels ();
+    memset (Used, 0, sizeof (Used));
+    for (I = 0; I < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        if (P->Op == I_LABEL) {
+            Dead = 0;
+            continue;
+        }
+        if (Dead && P->Op != I_ADDR) {
+            P->Op = DELETED;
+            Change = 1;
+            continue;
+        }
+        if (IsBranch (P) || P->Op == I_ADDR) {
+            int L = Target (P->L);
+            if (L != P->L) {
+                P->L = L;
+                Change = 1;
+            }
+        }
+        if (IsEnd (P)) {
+            Dead = 1;
+        }
+    }
+    Compact ();
+    FindLabels ();
+    for (I = 0; I < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        if (IsBranch (P)) {
+            for (J = I + 1; J < F->ICount && F->I[J].Op == I_LABEL; ++J) {
+                if (F->I[J].L == P->L) {
+                    P->Op = DELETED;
+                    Change = 1;
+                    break;
+                }
+            }
+            if (P->Op == DELETED) {
+                continue;
+            }
+            /* a branch around a jump */
+            if (P->Op != I_BRA && I + 1 < F->ICount && F->I[I + 1].Op == I_BRA) {
+                for (J = I + 2; J < F->ICount && F->I[J].Op == I_LABEL; ++J) {
+                    if (F->I[J].L == P->L) {
+                        P->Op = InverseBranch (P->Op);
+                        P->L = F->I[I + 1].L;
+                        F->I[I + 1].Op = DELETED;
+                        Change = 1;
+                        break;
+                    }
+                }
+            }
+            /* a jump to a return */
+            if (P->Op == I_BRA) {
+                J = LabelPos[P->L & 0xFFFF];
+                while (J < F->ICount && F->I[J].Op == I_LABEL) {
+                    ++J;
+                }
+                if (J < F->ICount && F->I[J].Op == I_RTS) {
+                    int L = P->L;
+                    *P = F->I[J];
+                    (void) L;
+                    Change = 1;
+                    continue;
+                }
+            }
+        }
+        if (UsesLabel (P)) {
+            Used[P->L & 0xFFFF] = 1;
+        }
+    }
+    for (I = 0; I < F->ICount; ++I) {
+        if (F->I[I].Op == I_LABEL && !Used[F->I[I].L & 0xFFFF]) {
+            F->I[I].Op = DELETED;
+            Change = 1;
+        }
+    }
+    Compact ();
+    return Change;
+}
+
+static int Same (const Ins* A, const Ins* B)
+{
+    return A->Op == B->Op && A->Mode == B->Mode && A->M == B->M && A->X == B->X && A->MOut == B->MOut && A->XOut == B->XOut &&
+           A->V == B->V && A->L == B->L && A->Vol == B->Vol &&
+           (A->Sym == B->Sym || (A->Sym && B->Sym && strcmp (A->Sym, B->Sym) == 0));
+}
+
+static int Length (const Ins* I, int M16)
+/* Bytes of the instruction, without the size of far branches */
+{
+    switch (I->Op) {
+        case I_LABEL:   return 0;
+        case I_ZX:      return 2 + M16;
+        case I_ASM:     return 3;
+        case I_ADDR:    return 2;
+        case I_JSR: case I_JMP: case I_JMPX: case I_MVN: return 3;
+        case I_REP: case I_SEP: return 2;
+        default:        break;
+    }
+    if (IsBranch (I)) {
+        return 2;
+    }
+    switch (I->Mode) {
+        case AM_NONE: case AM_ACC:
+            return 1;
+        case AM_IMM:
+            if (I->Op == I_LDX || I->Op == I_LDY || I->Op == I_CPX || I->Op == I_CPY) {
+                return I->X == 1 ? 2 : 3;
+            }
+            return I->M == 1 ? 2 : I->M == 2 ? 3 : 2 + M16;
+        case AM_IND: case AM_INDY:
+            return 2;
+        default:
+            return I->Zp ? 2 : 3;
+    }
+}
+
+static int CommonTail (int A, int B, int* Bytes)
+/* How many instructions before A and before B are the same? */
+{
+    int N = 0;
+    *Bytes = 0;
+    while (A - N - 1 >= 0 && B - N - 1 >= 0) {
+        const Ins* X = &F->I[A - N - 1];
+        const Ins* Y = &F->I[B - N - 1];
+        if (A - N - 1 == B || B - N - 1 == A || !Same (X, Y) || X->Op == I_LABEL || X->Op == I_ADDR || X->Op == I_JMPX || IsEnd (X) ||
+            X->Op == I_ZX || IsBranch (X) || X->Op == I_ASM) {
+            break;
+        }
+        *Bytes += Length (X, 1);
+        ++N;
+    }
+    /* what follows uses the flags or the carry of the first one? then it must be complete: it is, only whole ends are shared */
+    return N;
+}
+
+static int CrossJump (void)
+/* The same instructions at the ends of two ways: only once */
+{
+    int I, J, Best = 0, BI = 0, BJ = 0, BN = 0;
+    if (F->ICount > 6000) {
+        return 0;
+    }
+    FindLabels ();
+    for (I = 0; I < F->ICount; ++I) {
+        const Ins* P = &F->I[I];
+        if (P->Op == I_BRA) {
+            int Bytes, N, L = LabelPos[P->L & 0xFFFF];
+            /* the way that falls into the label */
+            J = L;
+            while (J > 0 && F->I[J - 1].Op == I_LABEL) {
+                --J;
+            }
+            if (J > 0 && !IsEnd (&F->I[J - 1]) && F->I[J - 1].Op != I_ADDR) {
+                N = CommonTail (I, J, &Bytes);
+                if (N && Bytes >= 2 && Bytes > Best) {
+                    Best = Bytes; BI = I; BJ = J; BN = N;
+                }
+            }
+            for (J = 0; J < I; ++J) {
+                if (F->I[J].Op == I_BRA && F->I[J].L == P->L) {
+                    N = CommonTail (I, J, &Bytes);
+                    if (N && Bytes >= 2 && Bytes > Best) {
+                        Best = Bytes; BI = I; BJ = J; BN = N;
+                    }
+                }
+            }
+        } else if (P->Op == I_RTS || P->Op == I_JMP) {
+            for (J = 0; J < I; ++J) {
+                int Bytes, N;
+                if (Same (&F->I[J], P)) {
+                    N = CommonTail (I, J, &Bytes);
+                    Bytes += P->Op == I_JMP ? 1 : -1;
+                    if (Bytes > 0 && Bytes > Best) {
+                        Best = Bytes; BI = I; BJ = J; BN = N;
+                    }
+                }
+            }
+        }
+    }
+    if (Best == 0) {
+        return 0;
+    }
+    {
+        Ins L;
+        int K;
+        memset (&L, 0, sizeof (L));
+        L.Op = I_LABEL;
+        L.L = N8_NewLabel ();
+        for (K = BI - BN; K <= BI; ++K) {
+            F->I[K].Op = DELETED;
+        }
+        memset (&F->I[BI], 0, sizeof (Ins));
+        F->I[BI].Op = I_BRA;
+        F->I[BI].L = L.L;
+        Insert (BJ - BN, L);
+        Compact ();
+    }
+    return 1;
+}
+
+static void TailCalls (void)
+{
+    int I, J;
+    for (I = 0; I + 1 < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        if (P->Op != I_JSR) {
+            continue;
+        }
+        for (J = I + 1; J < F->ICount && F->I[J].Op == I_LABEL; ++J) {
+        }
+        if (J < F->ICount && F->I[J].Op == I_RTS && (F->I[J].M == 0 || F->I[J].M == P->MOut) && (F->I[J].X == 0 || F->I[J].X == P->XOut)) {
+            P->Op = I_JMP;
+            if (J == I + 1) {
+                F->I[J].Op = DELETED;
+                ++I;
+            }
+        }
+    }
+    Compact ();
+}
+
+/*****************************************************************************/
+/*                      stores and loads that no one needs                   */
+/*****************************************************************************/
+
+/* What is alive is a set of bits: these, then a bit for each byte of the scratch bytes and of the function's own variables */
+#define L_AL    0
+#define L_AH    1
+#define L_X     2
+#define L_Y     3
+#define L_NZ    4
+#define L_C     5                       /* (and V) */
+#define L_XW    6                       /* X with 16 bits */
+#define L_YW    7
+#define L_SCR   8
+#define L_VAR   (L_SCR + SCRATCH_SIZE)
+#define L_WORDS 16
+#define L_BITS  (32 * L_WORDS)
+
+typedef struct { unsigned B[L_WORDS]; } Bits;
+
+static struct { int Loc, First; unsigned char Known[1024]; } Area[3];   /* zframe, aframe, own memory: which bytes are registers */
+static char OwnName[40];
+
+static void Areas (void)
+{
+    static const int Kind[3] = { LOC_ZP, LOC_ABS, LOC_OWN };
+    int K, I, J, Next = L_VAR;
+    const Sym8* S;
+    sprintf (OwnName, "%.30s", LocalDataLabelName (F->OwnLabel));
+    for (K = 0; K < 3; ++K) {
+        int Base = K == 0 ? F->ZBase : K == 1 ? F->ABase : 0;
+        int Size = K == 0 ? F->ZSize : K == 1 ? F->ASize : F->OwnSize;
+        int Top = 0;
+        Area[K].Loc = Base;
+        Area[K].First = Next;
+        memset (Area[K].Known, 0, sizeof (Area[K].Known));
+        for (I = 0; I < F->VCount; ++I) {
+            const VReg* V = &F->V[I];
+            if (V->Loc < 0 || V->OnStack || LOC_KIND (V->Loc) != Kind[K]) {
+                continue;
+            }
+            for (J = LOC_OFFS (V->Loc) - Base; J < LOC_OFFS (V->Loc) - Base + V->Size; ++J) {
+                if (J >= 0 && J < Size && J < 1024 && Next + J < L_BITS) {
+                    Area[K].Known[J] = 1;
+                    Top = J + 1 > Top ? J + 1 : Top;
+                }
+            }
+        }
+        for (S = F->Locals; S; S = S->Next) {
+            if (S->Taken && !S->OnStack && S->Loc >= 0 && LOC_KIND (S->Loc) == Kind[K]) {
+                for (J = LOC_OFFS (S->Loc) - Base; J < LOC_OFFS (S->Loc) - Base + S->Size; ++J) {
+                    if (J >= 0 && J < 1024) {
+                        Area[K].Known[J] = 0;
+                    }
+                }
+            }
+        }
+        Next += Top;
+    }
+}
+
+static int BitOf (const Ins* P, int Off)
+/* The bit of the byte that the operand names, -1: not one of these */
+{
+    static const struct { const char* Name; int At; } Names[] = {
+        { "sreg", 0 }, { "regsave+2", 4 }, { "regsave", 2 }, { "ptr1", 6 }, { "ptr2", 8 }, { "ptr3", 10 }, { "ptr4", 12 }, { "tmp1", 14 },
+        { "tmp3", 16 }
+    };
+    int I, K;
+    long V;
+    if (P->Sym == 0 || P->Mode == AM_IMM) {
+        return -1;
+    }
+    for (I = 0; I < 9; ++I) {
+        if (strcmp (P->Sym, Names[I].Name) == 0) {
+            V = Names[I].At + P->V + Off;
+            return V >= 0 && V < SCRATCH_SIZE ? L_SCR + (int) V : -1;
+        }
+    }
+    K = strcmp (P->Sym, "zframe") == 0 ? 0 : strcmp (P->Sym, "aframe") == 0 ? 1 : F->OwnSize && strcmp (P->Sym, OwnName) == 0 ? 2 : -1;
+    if (K < 0) {
+        return -1;
+    }
+    V = P->V + Off - Area[K].Loc;
+    return V >= 0 && V < 1024 && Area[K].Known[V] ? Area[K].First + (int) V : -1;
+}
+
+#define ON(S, n)        ((S)->B[(n) / 32] |= 1u << ((n) % 32))
+#define OFF(S, n)       ((S)->B[(n) / 32] &= ~(1u << ((n) % 32)))
+#define HAS(S, n)       ((S)->B[(n) / 32] >> ((n) % 32) & 1u)
+
+static void UseMem (Bits* L, const Ins* P, int Bytes)
+{
+    int I;
+    for (I = 0; I < Bytes; ++I) {
+        int N = BitOf (P, I);
+        if (N >= 0) {
+            ON (L, N);
+        }
+    }
+}
+
+static void AllScratch (Bits* L, int Set)
+{
+    int I;
+    for (I = L_SCR; I < L_VAR; ++I) {
+        if (Set) { ON (L, I); } else { OFF (L, I); }
+    }
+}
+
+static int Transfer (const Ins* P, Bits* L)
+/* From what is alive behind the instruction to what is alive before it. Returns 1 if the instruction does nothing that is needed */
+{
+    int Mem = P->Mode != AM_NONE && P->Mode != AM_ACC && P->Mode != AM_IMM;
+    int Def = 0, Use = 0;               /* bits L_AL ... L_C */
+    int I;
+#define A_   (1 << L_AL | (P->M == 1 || P->LowOnly ? 0 : 1 << L_AH))
+/* with 8 bits (perhaps, if M is 0) the high byte stays */
+#define DA_  (1 << L_AL | ((P->M == 2 && !P->LowOnly) || (P->M == 0 && P->HighAny) ? 1 << L_AH : 0))
+#define X_   (1 << L_X | 1 << L_XW)
+#define Y_   (1 << L_Y | 1 << L_YW)
+#define NZ_  (1 << L_NZ)
+#define C_   (1 << L_C)
+    switch (P->Op) {
+        case I_LABEL: case I_ADDR: case I_BRA:
+            return 0;
+        case I_ZX:
+            OFF (L, L_AH); ON (L, L_AL); ON (L, L_NZ);
+            return 0;
+        case I_ASM:
+            for (I = 0; I < L_VAR; ++I) {
+                ON (L, I);
+            }
+            return 0;
+        case I_BEQ: case I_BNE: case I_BMI: case I_BPL:
+            ON (L, L_NZ);
+            return 0;
+        case I_BCC: case I_BCS: case I_BVC: case I_BVS:
+            ON (L, L_C);
+            return 0;
+        case I_JMPX:
+            ON (L, L_X);
+            return 0;
+        case I_RTS:
+        case I_JMP:
+        case I_JSR:
+            if (P->Op == I_RTS || (P->Op == I_JMP && P->Sym[0] == 'n')) {
+                memset (L, 0, sizeof (Bits));
+                if (!F->Fast && F->RetSize == 4) {
+                    ON (L, L_SCR); ON (L, L_SCR + 1);
+                }
+                if (P->Op == I_RTS) {
+                    if (F->RetSize) { ON (L, L_AL); }
+                    if (F->RetSize > 1) { ON (L, L_AH); ON (L, L_X); }
+                    if (F->Fast && F->RetSize == 4) { ON (L, L_XW); }
+                    return 0;
+                }
+            } else if (P->Sym[0] == 'n' && P->Sym[1] == '8') {          /* a routine: what it changes is not noted */
+                if (P->Sym[2] == 'l') {
+                    AllScratch (L, 1);
+                }
+            } else {
+                if (P->Op == I_JMP) {
+                    memset (L, 0, sizeof (Bits));
+                }
+                AllScratch (L, 0);
+                OFF (L, L_NZ); OFF (L, L_C); OFF (L, L_XW); OFF (L, L_YW);
+                if (P->C0) {
+                    ON (L, L_SCR); ON (L, L_SCR + 1);
+                }
+            }
+            ON (L, L_AL); ON (L, L_X); ON (L, L_Y);
+            if (P->M == 1 && !P->WideArg && !(P->Sym[0] == 'n' && P->Sym[1] == '8')) {
+                OFF (L, L_AH);                                          /* a C function that takes A with 8 bits */
+            } else {
+                ON (L, L_AH);
+            }
+            if (P->X == 2) {
+                ON (L, L_XW); ON (L, L_YW);
+            }
+            return 0;
+        case I_LDA:             Def = DA_ | NZ_; break;
+        case I_LDX:             Def = X_ | NZ_; break;
+        case I_LDY:             Def = Y_ | NZ_; break;
+        case I_STA:             Use = A_; break;
+        case I_STX:             Use = X_; break;
+        case I_STY:             Use = Y_; break;
+        case I_STZ:             break;
+        case I_ADC: case I_SBC: Use = A_ | C_; Def = DA_ | NZ_ | C_; break;
+        case I_AND:
+            Use = P->Mode == AM_IMM && P->Sym == 0 && P->V >= 0 && P->V <= 0xFF ? 1 << L_AL : A_;
+            Def = DA_ | NZ_;
+            break;
+        case I_ORA: case I_EOR: Use = A_; Def = DA_ | NZ_; break;
+        case I_CMP:             Use = A_; Def = NZ_ | C_; break;
+        case I_CPX:             Use = X_; Def = NZ_ | C_; break;
+        case I_CPY:             Use = Y_; Def = NZ_ | C_; break;
+        case I_BIT:             Use = A_; Def = NZ_; break;
+        case I_INC: case I_DEC: Def = Mem ? NZ_ : DA_ | NZ_; Use = Mem ? 0 : A_; break;
+        case I_ASL: case I_LSR: Def = Mem ? NZ_ | C_ : DA_ | NZ_ | C_; Use = Mem ? 0 : A_; break;
+        case I_ROL: case I_ROR: Def = Mem ? NZ_ | C_ : DA_ | NZ_ | C_; Use = C_ | (Mem ? 0 : A_); break;
+        case I_TSB: case I_TRB: Use = A_; Def = NZ_; break;
+        case I_INX: case I_DEX: Use = X_; Def = X_ | NZ_; break;
+        case I_INY: case I_DEY: Use = Y_; Def = Y_ | NZ_; break;
+        case I_TAX:             Use = A_; Def = X_ | NZ_; break;
+        case I_TAY:             Use = A_; Def = Y_ | NZ_; break;
+        case I_TXA:             Use = X_; Def = DA_ | NZ_; break;
+        case I_TYA:             Use = Y_; Def = DA_ | NZ_; break;
+        case I_TXY:             Use = X_; Def = Y_ | NZ_; break;
+        case I_TYX:             Use = Y_; Def = X_ | NZ_; break;
+        case I_TDC:             Def = 1 << L_AL | 1 << L_AH | NZ_; break;
+        case I_XBA:             Use = 1 << L_AL | 1 << L_AH; Def = Use | NZ_; break;
+        case I_CLC: case I_SEC: Def = C_; break;
+        case I_MVN:
+            ON (L, L_AL); ON (L, L_AH); ON (L, L_X); ON (L, L_Y); ON (L, L_XW); ON (L, L_YW);
+            return 0;
+        default:
+            for (I = 0; I < L_VAR; ++I) {
+                ON (L, I);
+            }
+            return 0;
+    }
+    /* is anything of it needed? */
+    if (!P->Vol && P->Op != I_TSB && P->Op != I_TRB) {
+        int Needed = (L->B[0] & Def & 255 & ~(P->Op == I_AND && P->Mode == AM_IMM && P->Sym == 0 && (P->V & 0xFF) == 0xFF ? 1 << L_AL : 0)) != 0;
+        int Writes = P->Op == I_STA || P->Op == I_STX || P->Op == I_STY || P->Op == I_STZ ||
+                     (Mem && (P->Op == I_INC || P->Op == I_DEC || (P->Op >= I_ASL && P->Op <= I_ROR)));
+        if (Writes && !Needed) {
+            int W = P->Op == I_STX || P->Op == I_STY ? P->X : P->M;
+            int N0 = P->Mode == AM_MEM ? BitOf (P, 0) : -1;
+            int N1 = P->Mode == AM_MEM ? BitOf (P, 1) : -1;
+            Needed = N0 < 0 || HAS (L, N0) || (W == 2 && (N1 < 0 || HAS (L, N1)));
+        }
+        /* (a read from the hardware is marked volatile, or it is at a fixed address) */
+        if (!Needed && !(Mem && !Writes && P->Sym == 0 && P->Mode == AM_MEM)) {
+            return 1;
+        }
+    }
+    if (P->X != 2) {
+        Use &= ~(1 << L_XW | 1 << L_YW);
+    }
+    L->B[0] = (L->B[0] & ~(unsigned) Def) | (unsigned) Use;
+    if (P->Mode == AM_X) {
+        ON (L, L_X);
+        if (P->X == 2) { ON (L, L_XW); }
+    }
+    if (P->Mode == AM_Y || P->Mode == AM_INDY) {
+        ON (L, L_Y);
+        if (P->X == 2) { ON (L, L_YW); }
+    }
+    if (Mem) {
+        int Index = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_STX || P->Op == I_STY || P->Op == I_CPX || P->Op == I_CPY;
+        int W = Index ? P->X : P->M;
+        if (P->Mode == AM_IND || P->Mode == AM_INDY) {
+            UseMem (L, P, 2);
+        } else if (P->Mode == AM_MEM) {
+            if (P->Op == I_STA || P->Op == I_STX || P->Op == I_STY || P->Op == I_STZ) {
+                int N = BitOf (P, 0);
+                if (N >= 0) { OFF (L, N); }
+                N = BitOf (P, 1);
+                if (N >= 0 && W == 2) { OFF (L, N); }
+            } else {
+                UseMem (L, P, W == 1 ? 1 : 2);
+            }
+        }
+    }
+    return 0;
+}
+
+static Bits* Alive (void)
+/* What is alive before each instruction */
+{
+    int I, K, Change, Count = F->ICount;
+    Bits* In = xmalloc ((Count + 1) * sizeof (Bits));
+    memset (In, 0, (Count + 1) * sizeof (Bits));
+    Areas ();
+    FindLabels ();
+    do {
+        Change = 0;
+        for (I = Count - 1; I >= 0; --I) {
+            const Ins* P = &F->I[I];
+            Bits L;
+            if (IsEnd (P) && P->Op != I_JMPX && P->Op != I_BRA) {
+                memset (&L, 0, sizeof (L));
+            } else if (P->Op == I_BRA || (P->Op == I_ADDR && (I + 1 == Count || F->I[I + 1].Op != I_ADDR))) {
+                L = In[LabelPos[P->L & 0xFFFF]];
+            } else {
+                L = In[I + 1];
+                if (IsBranch (P) || P->Op == I_ADDR) {
+                    const Bits* T = &In[LabelPos[P->L & 0xFFFF]];
+                    for (K = 0; K < L_WORDS; ++K) {
+                        L.B[K] |= T->B[K];
+                    }
+                }
+            }
+            if (Transfer (P, &L) == 0) {
+                if (memcmp (&L, &In[I], sizeof (L)) != 0) {
+                    In[I] = L;
+                    Change = 1;
+                }
+            } else if (memcmp (&L, &In[I], sizeof (L)) != 0) {          /* it is not there */
+                In[I] = L;
+                Change = 1;
+            }
+        }
+    } while (Change);
+    return In;
+}
+
+static void Dead (void)
+{
+    int I, Count = F->ICount;
+    Bits* In = Alive ();
+    for (I = 0; I < Count; ++I) {
+        Ins* P = &F->I[I];
+        Bits L;
+        if (P->Op == I_ADDR || P->Op == I_LABEL || IsEnd (P)) {
+            continue;
+        }
+        L = In[I + 1];
+        if (!IsBranch (P) && Transfer (P, &L)) {
+            P->Op = DELETED;
+        }
+    }
+    Compact ();
+    xfree (In);
+}
+
+static void Carry (void)
+/* CLC and SEC that do nothing */
+{
+    int I, C = -1;
+    Bits* In = Alive ();
+    for (I = 0; I < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        switch (P->Op) {
+            case I_CLC:
+                if (C == 0) { P->Op = DELETED; }
+                C = 0;
+                break;
+            case I_SEC:
+                if (C == 1) { P->Op = DELETED; }
+                C = 1;
+                break;
+            case I_ADC: case I_ASL: case I_ROL:
+                /* (if no one needs the high byte of the result, that of the operands may be anything) */
+                C = P->C0 && P->M == 2 && HAS (&In[I + 1], L_AH) ? 0 : -1;
+                break;
+            case I_SBC: case I_CMP: case I_CPX: case I_CPY: case I_LSR: case I_ROR: case I_JSR: case I_ASM: case I_LABEL:
+                C = -1;
+                break;
+            case I_BCC:
+                C = 1;
+                break;
+            case I_BCS:
+                C = 0;
+                break;
+            default:
+                break;
+        }
+    }
+    xfree (In);
+    Compact ();
+}
+
+/*****************************************************************************/
+/*                       what is known about the registers                   */
+/*****************************************************************************/
+
+typedef struct {
+    unsigned char   Seen;
+    unsigned char   AH0, XH0, YH0;      /* the high byte is 0 */
+    unsigned char   Flags;              /* Z tells if A (1: its low byte, 2: all 16 bits, N too) is C */
+    long            A, X, Y;            /* the value, -1: not known */
+    long            C;
+} Known;
+
+static void ToA (Known* K, long V, int High0, int W)
+/* A gets a new value; W = 1: only its low byte, 0: no one knows how much. Flags are those of the value */
+{
+    if (W == 2) {
+        K->A = V;
+        K->AH0 = High0 || (V >= 0 && V <= 0xFF);
+    } else if (W == 1) {
+        K->A = V >= 0 && K->A >= 0 ? (K->A & 0xFF00) | (V & 0xFF) : V >= 0 && K->AH0 ? V & 0xFF : -1;
+    } else {
+        K->AH0 = K->AH0 && High0;
+        K->A = K->AH0 && V >= 0 && V <= 0xFF ? V : -1;
+    }
+    K->Flags = W ? W : K->AH0;
+    K->C = 0;
+}
+
+static void ToIndex (long* R, unsigned char* High0, long V, int H0, int W)
+{
+    *R = W == 1 && V >= 0 ? V & 0xFF : W == 0 && V > 0xFF ? -1 : V;
+    *High0 = W == 1 || H0 || (V >= 0 && V <= 0xFF);
+}
+
+static void Learn (const Ins* P, Known* K)
+/* From what is known before the instruction to what is known behind it */
+{
+    int Imm = P->Mode == AM_IMM && P->Sym == 0;
+    long V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
+    switch (P->Op) {
+        case I_LABEL: case I_ADDR: case I_STA: case I_STX: case I_STY: case I_STZ: case I_CLC: case I_SEC: case I_REP: case I_JMP:
+        case I_BRA: case I_BEQ: case I_BNE: case I_BCC: case I_BCS: case I_BMI: case I_BPL: case I_BVC: case I_BVS: case I_RTS: case I_JMPX:
+            break;
+        case I_SEP:
+            if (P->V & 0x10) {
+                K->XH0 = K->YH0 = 1;
+                K->X = K->X >= 0 ? K->X & 0xFF : -1;
+                K->Y = K->Y >= 0 ? K->Y & 0xFF : -1;
+            }
+            break;
+        case I_ZX:
+            ToA (K, K->A >= 0 ? K->A & 0xFF : -1, 1, P->M);
+            break;
+        case I_LDA:
+            ToA (K, Imm ? V : -1, Imm && V <= 0xFF, P->M);
+            break;
+        case I_AND:
+            ToA (K, Imm && K->A >= 0 ? K->A & V : -1, K->AH0 || (Imm && V <= 0xFF), P->M);
+            break;
+        case I_ORA: case I_EOR:
+            ToA (K, -1, K->AH0 && Imm && V <= 0xFF, P->M);
+            break;
+        case I_ADC: case I_SBC: case I_ROL: case I_ROR:
+            if (P->Mode == AM_MEM && (P->Op == I_ROL || P->Op == I_ROR)) {
+                K->Flags = 0;
+            } else {
+                ToA (K, -1, 0, P->M);
+            }
+            break;
+        case I_INC: case I_DEC: case I_ASL: case I_LSR:
+            if (P->Mode == AM_ACC) {
+                ToA (K, -1, P->Op == I_LSR && K->AH0, P->M);
+            } else {
+                K->Flags = 0;
+            }
+            break;
+        case I_TDC:
+            ToA (K, 0, 1, 2);
+            break;
+        case I_XBA:
+            K->A = K->A >= 0 ? (K->A << 8 | K->A >> 8) & 0xFFFF : -1;
+            K->AH0 = K->A >= 0 && K->A <= 0xFF;
+            K->Flags = 1;
+            K->C = 0;
+            break;
+        case I_TXA:
+            ToA (K, K->X, K->XH0 || P->X == 1, P->M);
+            break;
+        case I_TYA:
+            ToA (K, K->Y, K->YH0 || P->X == 1, P->M);
+            break;
+        case I_TAX:
+            ToIndex (&K->X, &K->XH0, K->A, K->AH0, P->X);
+            K->Flags = P->X ? P->X : K->AH0;
+            K->C = 0;
+            break;
+        case I_TAY:
+            ToIndex (&K->Y, &K->YH0, K->A, K->AH0, P->X);
+            K->Flags = P->X ? P->X : K->AH0;
+            K->C = 0;
+            break;
+        case I_TXY:
+            ToIndex (&K->Y, &K->YH0, K->X, K->XH0, P->X);
+            K->Flags = 0;
+            break;
+        case I_TYX:
+            ToIndex (&K->X, &K->XH0, K->Y, K->YH0, P->X);
+            K->Flags = 0;
+            break;
+        case I_LDX:
+            ToIndex (&K->X, &K->XH0, Imm ? P->V & 0xFFFF : -1, 0, P->X);
+            K->Flags = 0;
+            break;
+        case I_LDY:
+            ToIndex (&K->Y, &K->YH0, Imm ? P->V & 0xFFFF : -1, 0, P->X);
+            K->Flags = 0;
+            break;
+        case I_INX: case I_DEX:
+            ToIndex (&K->X, &K->XH0, -1, 0, P->X);
+            K->Flags = 0;
+            break;
+        case I_INY: case I_DEY:
+            ToIndex (&K->Y, &K->YH0, -1, 0, P->X);
+            K->Flags = 0;
+            break;
+        case I_CMP:
+            K->Flags = Imm ? P->M ? P->M : K->AH0 && V <= 0xFF : 0;
+            K->C = V;
+            break;
+        case I_CPX: case I_CPY: case I_BIT: case I_TSB: case I_TRB:
+            K->Flags = 0;
+            break;
+        default:
+            memset (K, 0, sizeof (Known));
+            K->Seen = 1;
+            K->A = K->X = K->Y = -1;
+            break;
+    }
+}
+
+static void Equal (Known* K)
+/* .. where a comparison has said that A is C */
+{
+    if (K->Flags == 2 || (K->Flags == 1 && K->AH0)) {
+        K->A = K->C;
+        K->AH0 = K->C <= 0xFF;
+    }
+}
+
+static int Meet (Known* To, const Known* From)
+/* One more way to a label. Has something changed? */
+{
+    Known Old = *To;
+    if (!To->Seen) {
+        *To = *From;
+        To->Seen = 1;
+        return 1;
+    }
+    To->AH0 &= From->AH0;
+    To->XH0 &= From->XH0;
+    To->YH0 &= From->YH0;
+    if (To->Flags != From->Flags || To->C != From->C) { To->Flags = 0; To->C = 0; }
+    if (To->A != From->A) { To->A = -1; }
+    if (To->X != From->X) { To->X = -1; }
+    if (To->Y != From->Y) { To->Y = -1; }
+    return memcmp (&Old, To, sizeof (Old)) != 0;
+}
+
+static int SignUsed (int I, int Depth);
+
+static int Relax (void)
+/* Operations with 16 bits of which only the low byte is needed: with 8 or 16 bits, as it fits to the instructions around them */
+{
+    int I, Count = F->ICount, Change = 0;
+    Bits* In = Alive ();
+    for (I = 0; I < Count; ++I) {
+        Ins* P = &F->I[I];
+        Bits L;
+        int Mem = P->Mode != AM_ACC && P->Mode != AM_IMM;
+        if (P->LowOnly || P->Vol || P->M == 1 || I + 1 == Count) {
+            continue;
+        }
+        L = In[I + 1];
+        if (HAS (&L, L_AH)) {
+            continue;
+        }
+        switch (P->Op) {
+            case I_AND:
+                if (HAS (&L, L_NZ) && (Mem || P->Sym || P->V < 0 || P->V > 0xFF || SignUsed (I + 1, 0))) {
+                    continue;
+                }
+                break;
+            case I_LDA:
+                if (HAS (&L, L_NZ) || (Mem && P->Sym == 0 && P->Mode == AM_MEM) || (P->Mode == AM_IMM && P->Sym)) {
+                    continue;
+                }
+                break;
+            case I_ORA: case I_EOR:
+                if (HAS (&L, L_NZ) || Mem || P->Sym) {
+                    continue;
+                }
+                break;
+            case I_ADC: case I_SBC: case I_ASL: case I_ROL:
+                if (HAS (&L, L_NZ) || HAS (&L, L_C) || Mem || P->Sym) {
+                    continue;
+                }
+                break;
+            case I_INC: case I_DEC:
+                if (HAS (&L, L_NZ) || Mem) {
+                    continue;
+                }
+                break;
+            default:
+                continue;
+        }
+        P->M = 0;
+        P->LowOnly = 1;
+        Change = 1;
+    }
+    xfree (In);
+    return Change;
+}
+
+static int SignUsed (int I, int Depth)
+/* Does a BMI or BPL come before N is changed? */
+{
+    for (; I < F->ICount; ++I) {
+        const Ins* P = &F->I[I];
+        switch (P->Op) {
+            case I_BMI: case I_BPL:
+                return 1;
+            case I_BRA: case I_BEQ: case I_BNE: case I_BCC: case I_BCS: case I_BVC: case I_BVS:
+                if (Depth > 3 || SignUsed (LabelPos[P->L & 0xFFFF], Depth + 1)) {
+                    return 1;
+                }
+                if (P->Op == I_BRA) {
+                    return 0;
+                }
+                break;
+            case I_LABEL: case I_STA: case I_STX: case I_STY: case I_STZ: case I_CLC: case I_SEC: case I_REP: case I_SEP:
+                break;
+            default:
+                return 0;
+        }
+    }
+    return 0;
+}
+
+static int FactsOf (int Loads)
+/* Instructions that change nothing, as the registers already hold it. Loads = 0: those behind which the flags are the same
+** too, among them comparisons with 0. Loads = 1: those whose flags no one needs. Not both at once: with a comparison gone, the
+** flags of a load before it are needed. */
+{
+    int I, Round, Change, Any = 0;
+    int Count = F->ICount;
+    Bits* In = Alive ();
+    Known* At = xmalloc ((Count + 1) * sizeof (Known));
+    memset (At, 0, (Count + 1) * sizeof (Known));
+    At[0].Seen = 1;
+    At[0].A = At[0].X = At[0].Y = -1;
+    for (Round = 0; Round < 2; ++Round) {                               /* find out, then use it */
+        do {
+            Known K;
+            Change = 0;
+            memset (&K, 0, sizeof (K));
+            if (F->I[0].Op != I_LABEL) {
+                K = At[0];
+            }
+            for (I = 0; I < Count; ++I) {
+                Ins* P = &F->I[I];
+                if (P->Op == I_LABEL) {
+                    if (I == 0) {
+                        K = At[0];
+                        memset (&K.AH0, 0, 4);
+                        K.A = K.X = K.Y = -1;
+                    }
+                    if (Round == 0 && K.Seen) {
+                        Change |= Meet (&At[I], &K);
+                    }
+                    K = At[I];
+                    continue;
+                }
+                if (P->Op == I_ADDR) {                                  /* X was the offset in the table */
+                    if (Round == 0) {
+                        Known T;
+                        memset (&T, 0, sizeof (T));
+                        T.Seen = 1;
+                        T.A = T.X = T.Y = -1;
+                        Change |= Meet (&At[LabelPos[P->L & 0xFFFF]], &T);
+                    }
+                    continue;
+                }
+                if (!K.Seen) {
+                    continue;
+                }
+                if (Round == 1) {
+                    int Imm = P->Mode == AM_IMM && P->Sym == 0;
+                    int NeedNZ = HAS (&In[I + 1], L_NZ), Same = 0;
+                    long V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
+                    int Good = K.C == 0 && (K.Flags == 2 || (K.Flags == 1 && (P->M == 1 || !NeedNZ || !SignUsed (I + 1, 0))));
+                    switch (P->Op) {
+                        case I_ZX:
+                            Same = K.AH0 && (Good || !NeedNZ);
+                            break;
+                        case I_AND:
+                            Same = Imm && (P->M == 1 ? V == 0xFF : V == 0xFFFF || (V == 0xFF && K.AH0)) && (Good || !NeedNZ);
+                            break;
+                        case I_LDA:
+                            Same = Imm && K.A >= 0 && (P->M == 1 ? (K.A & 0xFF) == V : K.A == V) && (Good || !NeedNZ);
+                            break;
+                        case I_TDC:
+                            Same = K.A == 0 && (Good || !NeedNZ);
+                            break;
+                        case I_CMP:
+                            Same = Imm && V == 0 && Good && !HAS (&In[I + 1], L_C) && (P->M != 1 || K.Flags == 1 || K.AH0) &&
+                                   (P->M != 2 || K.Flags == 2 || K.AH0);
+                            break;
+                        case I_LDX:
+                            Same = Imm && K.X >= 0 && K.X == (P->V & (P->X == 1 ? 0xFF : 0xFFFF)) && !NeedNZ;
+                            break;
+                        case I_LDY:
+                            Same = Imm && K.Y >= 0 && K.Y == (P->V & (P->X == 1 ? 0xFF : 0xFFFF)) && !NeedNZ;
+                            break;
+                        default:
+                            break;
+                    }
+                    if (Loads ? P->Op == I_CMP || NeedNZ
+                              : P->Op != I_CMP && !(Good && (NeedNZ || (K.Flags == 2 && P->M != 1) || (K.Flags == 1 && P->M == 1)))) {
+                        Same = 0;
+                    }
+                    if (Same) {
+                        P->Op = DELETED;
+                        Any = 1;
+                        continue;
+                    }
+                }
+                if (IsBranch (P) && Round == 0) {
+                    Known T = K;
+                    if (P->Op == I_BEQ) {
+                        Equal (&T);
+                    }
+                    Change |= Meet (&At[LabelPos[P->L & 0xFFFF]], &T);
+                }
+                if (P->Op == I_BNE) {
+                    Equal (&K);
+                }
+                Learn (P, &K);
+                P->HighAny = P->M == 0 && !K.AH0;
+                if (IsEnd (P)) {
+                    memset (&K, 0, sizeof (K));
+                }
+            }
+        } while (Change);
+    }
+    xfree (At);
+    xfree (In);
+    Compact ();
+    return Any;
+}
+
+static int Facts (void)
+{
+    int Any = FactsOf (0);
+    return FactsOf (1) | Any;
+}
+
+/*****************************************************************************/
+/*                            sizes of the registers                         */
+/*****************************************************************************/
+
+static unsigned char* LM;               /* the sizes at each label: 1 = 8 bits, 2 = 16 */
+static unsigned char* LX;
+static unsigned char* Fixed;            /* the target of a table: 16 bits. 2: only X and Y, they hold a value of 16 bits */
+static unsigned char* Depth;            /* of loops, for each instruction */
+static unsigned char* LHigh;            /* at each label: the high byte of A may be anything */
+
+static int NextNeed (int I)
+/* The size of A that the instructions from here on want, before the way can change */
+{
+    for (; I < F->ICount; ++I) {
+        const Ins* P = &F->I[I];
+        if (P->M) {
+            return P->M;
+        }
+        if (P->Op == I_LABEL || IsBranch (P)) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static Ins* Out;
+static int OutCount, OutMax;
+
+static void Put (Ins P)
+{
+    if (OutCount == OutMax) {
+        OutMax = OutMax ? 2 * OutMax : 1024;
+        Out = xrealloc (Out, OutMax * sizeof (Ins));
+    }
+    Out[OutCount++] = P;
+}
+
+static int EntryM, EntryX;              /* the sizes at the entry */
+
+static Bits* ModeIn;                    /* what is needed before each instruction, for Sizes */
+
+static long Sizes (int Emit)
+/* Go through the code and switch the sizes where it is necessary. Returns the costs. */
+{
+    int M = EntryM, X = EntryX;
+    int I, Dead = 0;
+    int FlagM = 2;                      /* the size of A when N and Z were set, 0: they are not A's */
+    int High = 0;                       /* A was loaded with 8 bits: its high byte may be anything */
+    long Cost = 0;
+    memset (LHigh, 0, 0x10000);
+    for (I = 0; I < F->ICount; ++I) {
+        const Ins* P = &F->I[I];
+        int WM = P->M, WX = P->X, Rep = 0, Sep = 0;
+        int W = 2 + 3 * Depth[I];
+        if (P->Op == I_LABEL) {
+            if (Dead) {
+                M = LM[P->L & 0xFFFF];
+                X = LX[P->L & 0xFFFF];
+            }
+            WM = LM[P->L & 0xFFFF];
+            WX = LX[P->L & 0xFFFF];
+            High = (Dead ? 0 : High) | LHigh[P->L & 0xFFFF];
+            Dead = 0;
+            FlagM = 0;
+        } else if (IsBranch (P)) {
+            LHigh[P->L & 0xFFFF] |= High;
+            WM = LM[P->L & 0xFFFF];
+            WX = LX[P->L & 0xFFFF];
+        } else if (P->Op == I_ADDR) {
+            WM = WX = 0;
+        } else if (WM == 0 && M == 2 && P->Op != I_ZX && P->Op != I_JMP && (P->Mode == AM_IMM || P->Op == I_LDA) && NextNeed (I) == 1) {
+            WM = 1;                     /* 8 bits come anyway, and constants are shorter then */
+        }
+        if (Dead) {
+            WM = WX = 0;
+        }
+        if (WM == 1 && M != 1) { Sep |= 0x20; }
+        if (WM == 2 && M != 2) { Rep |= 0x20; }
+        if (WX == 1 && X != 1) { Sep |= 0x10; }
+        if (WX == 2 && X != 2) { Rep |= 0x10; }
+        if (Rep || Sep) {
+            Ins S;
+            memset (&S, 0, sizeof (S));
+            if (Rep) {
+                S.Op = I_REP;
+                S.V = Rep;
+                Cost += 2 * W;
+                if (Emit) { Put (S); }
+            }
+            if (Sep) {
+                S.Op = I_SEP;
+                S.V = Sep;
+                Cost += 2 * W;
+                if (Emit) { Put (S); }
+            }
+            M = WM ? WM : M;
+            X = WX ? WX : X;
+        }
+        if (P->Op == I_ZX) {
+            if (M == 1 && (FlagM == 1 || !HAS (&ModeIn[I + 1], L_NZ))) {
+                continue;
+            }
+            Cost += (M + 1) * W;
+        } else if (P->Mode == AM_IMM && P->M == 0 && M == 2) {
+            Cost += W;
+        }
+        if (P->Chain && M == 2 && High) {
+            Cost += 3 * W;
+            High = 0;
+            if (Emit) {
+                Ins Z;
+                memset (&Z, 0, sizeof (Z));
+                Z.Op = I_ZX;
+                Z.M = M;
+                Z.X = X;
+                Put (Z);
+            }
+        }
+        if (Emit) {
+            Ins C = *P;
+            C.M = M;
+            C.X = X;
+            Put (C);
+        }
+        switch (P->Op) {
+            case I_STA: case I_STX: case I_STY: case I_STZ: case I_CLC: case I_SEC: case I_BRA: case I_BEQ: case I_BNE: case I_BCC:
+            case I_BCS: case I_BMI: case I_BPL: case I_BVC: case I_BVS: case I_LABEL:
+                break;
+            case I_LDX: case I_LDY: case I_CPX: case I_CPY: case I_CMP: case I_BIT: case I_TSB: case I_TRB: case I_INX: case I_INY:
+            case I_DEX: case I_DEY: case I_TAX: case I_TAY: case I_TXY: case I_TYX: case I_ASM: case I_JSR: case I_MVN:
+                FlagM = 0;
+                break;
+            case I_INC: case I_DEC: case I_ASL: case I_LSR: case I_ROL: case I_ROR:
+                FlagM = P->Mode == AM_ACC ? M : 0;
+                break;
+            default:
+                FlagM = M;
+                break;
+        }
+        switch (P->Op) {
+            case I_LDA: case I_TXA: case I_TYA: case I_TDC: case I_ZX: case I_JSR:
+                High = M == 1;
+                break;
+            case I_AND:
+                High = M == 1 || (High && !(P->Mode == AM_IMM && P->Sym == 0 && (P->V & 0xFF00) == 0));
+                break;
+            case I_ADC: case I_SBC: case I_ORA: case I_EOR: case I_XBA: case I_ASM:
+                High |= M == 1;
+                break;
+            case I_INC: case I_DEC: case I_ASL: case I_LSR: case I_ROL: case I_ROR:
+                High |= M == 1 && P->Mode != AM_MEM && P->Mode != AM_X;
+                break;
+            default:
+                break;
+        }
+        if (P->Op == I_JSR) {           /* (0: no one has said how it returns) */
+            M = P->MOut ? P->MOut : M;
+            X = P->XOut ? P->XOut : X;
+        }
+        if (P->Op == I_ASM) {
+            M = X = 1;
+        }
+        if (IsEnd (P)) {
+            Dead = 1;
+        }
+    }
+    return Cost;
+}
+
+static void Modes (void)
+{
+    int I, J, Round;
+    Bits* In = ModeIn = Alive ();
+    if (LM == 0) {
+        LM = xmalloc (0x10000);
+        LX = xmalloc (0x10000);
+        LHigh = xmalloc (0x10000);
+        Fixed = xmalloc (0x10000);
+    }
+    memset (Fixed, 0, 0x10000);
+    EntryM = F->Fast ? F->EM : 1;
+    EntryX = F->Fast ? F->EX : 1;
+    if (EntryM == 0) { EntryM = 2; }
+    if (EntryX == 0) { EntryX = 2; }
+    FindLabels ();
+    Depth = xmalloc (F->ICount + 1);
+    memset (Depth, 0, F->ICount + 1);
+    for (I = 0; I < F->ICount; ++I) {
+        if (IsBranch (&F->I[I])) {
+            for (J = LabelPos[F->I[I].L & 0xFFFF]; J <= I; ++J) {
+                if (Depth[J] < 6) {
+                    ++Depth[J];
+                }
+            }
+        }
+        if (F->I[I].Op == I_ADDR) {
+            Fixed[F->I[I].L & 0xFFFF] = 1;
+        }
+    }
+    for (I = F->ICount - 1; I >= 0; --I) {
+        if (F->I[I].Op == I_LABEL) {
+            int L = F->I[I].L & 0xFFFF;
+            LM[L] = LX[L] = 0;
+            for (J = I + 1; J < F->ICount && (LM[L] == 0 || LX[L] == 0); ++J) {
+                const Ins* P = &F->I[J];
+                if (LM[L] == 0) { LM[L] = P->M; }
+                if (LX[L] == 0) { LX[L] = P->X; }
+                if (P->Op == I_LABEL) {
+                    if (LM[L] == 0) { LM[L] = LM[P->L & 0xFFFF]; }
+                    if (LX[L] == 0) { LX[L] = LX[P->L & 0xFFFF]; }
+                    break;
+                }
+                if (IsEnd (P) || P->Op == I_JSR) {
+                    break;
+                }
+            }
+            if (Fixed[L] == 0 && (HAS (&In[I], L_XW) || HAS (&In[I], L_YW))) {
+                Fixed[L] = 2;
+            }
+            if (LM[L] == 0 || Fixed[L] == 1) { LM[L] = 2; }
+            if (LX[L] == 0 || Fixed[L]) { LX[L] = 2; }
+        }
+    }
+    /* a branch gives X and Y the size of its target, on both ways: 8 bits would cut what is still needed on the other one */
+    for (I = 0; I + 1 < F->ICount; ++I) {
+        if (IsBranch (&F->I[I]) && !IsEnd (&F->I[I]) && (HAS (&In[I + 1], L_XW) || HAS (&In[I + 1], L_YW))) {
+            int L = F->I[I].L & 0xFFFF;
+            if (Fixed[L] == 0) {
+                Fixed[L] = 2;
+            }
+            LX[L] = 2;
+        }
+    }
+    for (Round = 0; Round < 3 && F->ICount < 8000; ++Round) {
+        long Best = Sizes (0);
+        int Change = 0;
+        for (I = 0; I < F->ICount; ++I) {
+            int L = F->I[I].L & 0xFFFF, K;
+            if (F->I[I].Op != I_LABEL || Fixed[L] == 1) {
+                continue;
+            }
+            for (K = 1; K < (Fixed[L] ? 2 : 4); ++K) {
+                int M = LM[L], X = LX[L];
+                long C;
+                if (K & 1) { LM[L] = 3 - M; }
+                if (K & 2) { LX[L] = 3 - X; }
+                C = Sizes (0);
+                if (C < Best) {
+                    Best = C;
+                    Change = 1;
+                } else {
+                    LM[L] = M;
+                    LX[L] = X;
+                }
+            }
+        }
+        if (F->Fast && F->EM == 0) {
+            long C;
+            EntryM = 3 - EntryM;
+            C = Sizes (0);
+            if (C < Best) { Best = C; Change = 1; } else { EntryM = 3 - EntryM; }
+        }
+        if (F->Fast && F->EX == 0) {
+            long C;
+            EntryX = 3 - EntryX;
+            C = Sizes (0);
+            if (C < Best) { Best = C; Change = 1; } else { EntryX = 3 - EntryX; }
+        }
+        if (!Change) {
+            break;
+        }
+    }
+    OutCount = 0;
+    Sizes (1);
+    xfree (In);
+    if (OutCount > F->IMax) {
+        F->IMax = OutCount;
+        F->I = xrealloc (F->I, F->IMax * sizeof (Ins));
+    }
+    memcpy (F->I, Out, OutCount * sizeof (Ins));
+    F->ICount = OutCount;
+    xfree (Depth);
+}
+
+static int FarBranches (void)
+/* Branches that do not reach their target. Returns the size of the function */
+{
+    int I, Change, Size;
+    int* Pos;
+    for (I = 0; I < F->ICount; ++I) {
+        F->I[I].Far = 0;
+    }
+    FindLabels ();
+    Pos = xmalloc ((F->ICount + 1) * sizeof (int));
+    do {
+        int P = 0;
+        Change = 0;
+        for (I = 0; I < F->ICount; ++I) {
+            Pos[I] = P;
+            P += Length (&F->I[I], F->I[I].M == 2);
+            if (F->I[I].Op == I_ASM) {
+                P += (int) strlen (F->I[I].Sym);
+            }
+            if (F->I[I].Far) {
+                P += F->I[I].Op == I_BRA ? 1 : 3;
+            }
+        }
+        Size = P;
+        for (I = 0; I < F->ICount; ++I) {
+            Ins* K = &F->I[I];
+            if (IsBranch (K) && !K->Far) {
+                int D = Pos[LabelPos[K->L & 0xFFFF]] - (Pos[I] + 2);
+                if (D < -124 || D > 123) {
+                    K->Far = 1;
+                    Change = 1;
+                }
+            }
+        }
+    } while (Change);
+    xfree (Pos);
+    return Size;
+}
+
+int N8_Finalize (Fn* Func)
+{
+    int N;
+    F = Func;
+    for (N = 0; N < 50 && Jumps (); ++N) {
+    }
+    Dead ();
+    TailCalls ();
+    for (N = 0; N < 300 && CrossJump (); ++N) {
+        Jumps ();
+    }
+    Jumps ();
+    Dead ();
+    if (Facts ()) {
+        Jumps ();
+        Dead ();
+    }
+    for (N = 0; N < 10 && Relax (); ++N) {
+        Dead ();
+    }
+    Carry ();
+    Modes ();
+    Facts ();
+    F->EntryM = EntryM;
+    F->EntryX = EntryX;
+    return FarBranches ();
+}
+
+/*****************************************************************************/
+/*                                   output                                  */
+/*****************************************************************************/
+
+void N8_Print (const Fn* Fu, FILE* Out)
+{
+    static const char* const Names[] = {
+        "", "and", "", "", "lda", "sta", "ldx", "stx", "ldy", "sty", "stz", "adc", "sbc", "and", "ora", "eor", "cmp", "cpx", "cpy",
+        "inc", "dec", "asl", "lsr", "rol", "ror", "tsb", "trb", "bit", "inx", "iny", "dex", "dey", "tax", "tay", "txa", "tya", "txy",
+        "tyx", "tdc", "xba", "clc", "sec", "mvn", "jsr", "jmp", "jmp", "rts", "bra", "beq", "bne", "bcc", "bcs", "bmi", "bpl", "bvc",
+        "bvs", "rep", "sep"
+    };
+    int I, M = Fu->EntryM, X = Fu->EntryX;
+    fprintf (Out, "\t.a%d\n\t.i%d\n", 8 * M, 8 * X);
+    for (I = 0; I < Fu->ICount; ++I) {
+        const Ins* P = &Fu->I[I];
+        char Opnd[600];
+        if (P->Op != I_REP && P->Op != I_SEP) {
+            if (P->M != M) {
+                M = P->M;
+                fprintf (Out, M == 2 ? "\t.a16\n" : "\t.a8\n");
+            }
+            if (P->X != X) {
+                X = P->X;
+                fprintf (Out, X == 2 ? "\t.i16\n" : "\t.i8\n");
+            }
+        }
+        if (P->Op == I_LABEL) {
+            fprintf (Out, "%s:\n", LocalLabelName (P->L));
+            continue;
+        }
+        if (P->Op == I_ASM) {
+            fprintf (Out, "\t%s\n", P->Sym);
+            continue;
+        }
+        if (P->Op == I_ADDR) {
+            fprintf (Out, "\t.addr\t%s\n", LocalLabelName (P->L));
+            continue;
+        }
+        if (P->Op == I_ZX) {
+            fprintf (Out, M == 2 ? "\tand\t#$00FF\n" : "\tand\t#$FF\n");
+            continue;
+        }
+        if (P->Op == I_MVN) {
+            fprintf (Out, "\tmvn\t#0,#0\n");
+            continue;
+        }
+        if (P->Op == I_REP || P->Op == I_SEP) {
+            fprintf (Out, "\t%s\t#$%02lX\n", Names[P->Op], P->V);
+            if (P->V & 0x20) { M = P->Op == I_REP ? 2 : 1; }
+            if (P->V & 0x10) { X = P->Op == I_REP ? 2 : 1; }
+            if (P->V & 0x20) { fprintf (Out, M == 2 ? "\t.a16\n" : "\t.a8\n"); }
+            if (P->V & 0x10) { fprintf (Out, X == 2 ? "\t.i16\n" : "\t.i8\n"); }
+            continue;
+        }
+        if (P->Op == I_JMPX) {
+            fprintf (Out, "\tjmp\t(%s,x)\n", LocalLabelName (P->L));
+            continue;
+        }
+        if (IsBranch (P)) {
+            if (P->Far && P->Op == I_BRA) {
+                fprintf (Out, "\tjmp\t%s\n", LocalLabelName (P->L));
+            } else if (P->Far) {
+                fprintf (Out, "\t%s\t*+5\n", Names[InverseBranch (P->Op)]);
+                fprintf (Out, "\tjmp\t%s\n", LocalLabelName (P->L));
+            } else {
+                fprintf (Out, "\t%s\t%s\n", Names[P->Op], LocalLabelName (P->L));
+            }
+            continue;
+        }
+        if (P->Sym) {
+            if (P->V && P->Mode == AM_IMM && P->L == 0) {
+                sprintf (Opnd, ".loword(%.500s%+ld)", P->Sym, P->V);    /* (it may be below 0) */
+            } else if (P->V) {
+                sprintf (Opnd, "%.500s%+ld", P->Sym, P->V);
+            } else {
+                sprintf (Opnd, "%.500s", P->Sym);
+            }
+        } else if (P->Mode == AM_IMM) {
+            int W = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_CPX || P->Op == I_CPY ? P->X : P->M;
+            sprintf (Opnd, W == 2 ? "$%04lX" : "$%02lX", P->V & (W == 2 ? 0xFFFF : 0xFF));
+        } else {
+            sprintf (Opnd, P->Zp ? "$%02lX" : "$%04lX", P->V);
+        }
+        switch (P->Mode) {
+            case AM_NONE: fprintf (Out, "\t%s\n", Names[P->Op]); break;
+            case AM_ACC:  fprintf (Out, "\t%s\ta\n", Names[P->Op]); break;
+            case AM_IMM:
+                fprintf (Out, "\t%s\t#%s%s%s\n", Names[P->Op], P->L == 1 ? "<(" : P->L == 2 ? ">(" : "", Opnd, P->L ? ")" : "");
+                break;
+            case AM_MEM:  fprintf (Out, "\t%s\t%s\n", Names[P->Op], Opnd); break;
+            case AM_X:    fprintf (Out, "\t%s\t%s,x\n", Names[P->Op], Opnd); break;
+            case AM_Y:    fprintf (Out, "\t%s\t%s%s,y\n", Names[P->Op], P->Sym ? "" : "a:", Opnd); break;
+            case AM_IND:  fprintf (Out, "\t%s\t(%s)\n", Names[P->Op], Opnd); break;
+            default:      fprintf (Out, "\t%s\t(%s),y\n", Names[P->Op], Opnd); break;
+        }
+    }
+    fprintf (Out, "\t.a8\n\t.i8\n");
+}
+
+void N8_Votes (const Fn* Fu, FILE* Out)
+{
+    int I, J;
+    fprintf (Out, "V %s %d %d\n", Fu->Name, Fu->EntryM, Fu->EntryX);
+    for (I = 0; I < Fu->ICount; ++I) {
+        const Ins* P = &Fu->I[I];
+        if (P->Op == I_RTS) {
+            fprintf (Out, "W %s %d %d\n", Fu->Name, P->M, P->X);
+        } else if (P->Op == I_JMP && strcmp (P->Sym, "n8addsp") == 0) {
+            fprintf (Out, "W %s 2 2\n", Fu->Name);
+        } else if ((P->Op == I_JSR || P->Op == I_JMP) && P->Sym[0] == '_') {
+            int M = P->MOut ? 0 : P->M, X = P->XOut ? 0 : P->X;
+            if (M == 0) {
+                if (P->Op == I_JMP) {
+                    fprintf (Out, "W %s 1 1\n", Fu->Name);
+                }
+                continue;
+            }
+            fprintf (Out, "V %s %d %d\n", P->Sym + 1, M, X);
+            if (P->Op == I_JMP) {
+                continue;
+            }
+            for (J = I + 1; J < Fu->ICount && J < I + 5; ++J) {         /* what is wanted soon after it? */
+                const Ins* K = &Fu->I[J];
+                if (K->Op == I_REP || K->Op == I_SEP) {
+                    if (K->V & 0x20) { M = K->Op == I_REP ? 2 : 1; }
+                    if (K->V & 0x10) { X = K->Op == I_REP ? 2 : 1; }
+                    break;
+                }
+                if (IsBranch (K) || K->Op == I_JSR || IsEnd (K)) {
+                    break;
+                }
+            }
+            fprintf (Out, "W %s %d %d\n", P->Sym + 1, M, X);
+        }
+    }
+}

@@ -43,6 +43,7 @@
 #include "expr.h"
 #include "function.h"
 #include "loadexpr.h"
+#include "n816.h"
 #include "scanner.h"
 #include "seqpoint.h"
 #include "standard.h"
@@ -86,6 +87,9 @@ int GotoStatement (void)
         ED_Init (&desc);
 
         NextToken ();
+        if (N8) {
+            Fatal ("Computed goto is not supported with --cpu 65816");
+        }
 
         /* arr[foo], we only support simple foo for now */
         if (CurTok.Tok == TOK_IDENT &&
@@ -180,10 +184,14 @@ void DoLabel (void)
     SymEntry* Entry = AddLabelSym (CurTok.Ident, SC_DEF);
 
     /* Emit the jump label */
-    CodeLabel* L = CS_AddLabel (CS->Code, LocalLabelName (Entry->V.L.Label));
+    if (N8) {
+        g_defcodelabel (Entry->V.L.Label);
+    } else {
+        CodeLabel* L = CS_AddLabel (CS->Code, LocalLabelName (Entry->V.L.Label));
 
-    if (Entry->V.L.IndJumpFrom) {
-        CollAppend (&L->JumpFrom, Entry->V.L.IndJumpFrom);
+        if (Entry->V.L.IndJumpFrom) {
+            CollAppend (&L->JumpFrom, Entry->V.L.IndJumpFrom);
+        }
     }
 
     /* Eat the ident and colon */

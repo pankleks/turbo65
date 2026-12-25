@@ -39,6 +39,7 @@
 #include "symtab.h"
 #include "typecmp.h"
 #include "typeconv.h"
+#include "n816.h"
 #include "expr.h"
 
 
@@ -84,6 +85,11 @@ static void PostDec (ExprDesc* Expr);
 unsigned CG_AddrModeFlags (const ExprDesc* Expr)
 /* Return the addressing mode flags for the given expression */
 {
+    if (N8 && IsQualVolatile (Expr->Type)) {
+        ExprDesc E = *Expr;
+        E.Type = type_int;
+        return CG_AddrModeFlags (&E) | CF_VOLATILE;
+    }
     switch (ED_GetLoc (Expr)) {
         case E_LOC_NONE:        return CF_IMM;
         case E_LOC_ABS:         return CF_ABSOLUTE;
@@ -692,10 +698,25 @@ void DoDeferred (unsigned Flags, ExprDesc* Expr)
     unsigned    Size = 0;
     int         Count = GetDeferredOpCount ();
     unsigned    StmtFlags = GetSQPFlags ();
+    unsigned    KeepFlags = 0;          /* 65816: type of the value to keep */
 
     /* Nothing to be done */
     if (Count <= 0) {
         return;
+    }
+
+    if (N8) {
+        /* The code generator has one value to keep for both, test and EAX */
+        if ((StmtFlags & SQP_KEEP_EXPR) != 0) {
+            KeepFlags = CF_LONG;
+        } else if (((Flags & SQP_KEEP_TEST) != 0 && ED_NeedsTest (Expr)) ||
+                   ((Flags & SQP_MASK_EAX) != 0 && ED_NeedsPrimary (Expr))) {
+            KeepFlags = IsTypeVoid (Expr->Type) || SizeOf (Expr->Type) <= SIZEOF_INT ? CF_INT : CF_LONG;
+        }
+        if (KeepFlags != 0) {
+            g_save (KeepFlags);
+        }
+        goto DoOps;
     }
 
     /* Backup some regs/processor flags around the inc/dec */
@@ -731,6 +752,7 @@ void DoDeferred (unsigned Flags, ExprDesc* Expr)
         Error ("Unsupported deferred operand size: %u", Size);
     }
 
+DoOps:
     for (I = 0; I < Count; ++I) {
         DeferredOp* Op = CollAtUnchecked (&DeferredOps, I);
         switch (Op->OpType) {
@@ -746,6 +768,14 @@ void DoDeferred (unsigned Flags, ExprDesc* Expr)
         xfree (&Op->Expr);
     }
     CollDeleteAll (&DeferredOps);
+
+    if (N8) {
+        if (KeepFlags != 0) {
+            g_restore (KeepFlags);
+        }
+        Expr->Flags |= E_SIDE_EFFECTS;
+        return;
+    }
 
     /* Restore the content of EAX around the inc/dec */
     if (Size == 1) {
@@ -805,7 +835,7 @@ static unsigned FunctionArgList (FuncDesc* Func, int IsFastcall, ExprDesc* ED)
     ** (instead of pushing) is enabled.
     **
     */
-    if (ParamComplete && IS_Get (&CodeSizeFactor) >= 200) {
+    if (!N8 && ParamComplete && IS_Get (&CodeSizeFactor) >= 200) {
         /* Calculate the number and size of the parameters */
         FrameParams = Func->ParamCount;
         FrameSize   = Func->ParamSize;
@@ -1044,7 +1074,7 @@ static void FunctionCall (ExprDesc* Expr)
         }
 
         /* Check for known standard functions and inline them */
-        if (Expr->Name != 0 && !ED_IsUneval (Expr)) {
+        if (!N8 && Expr->Name != 0 && !ED_IsUneval (Expr)) {
             int StdFunc = FindStdFunc ((const char*) Expr->Name);
             if (StdFunc >= 0) {
                 /* Inline this function */
@@ -1094,6 +1124,7 @@ static void FunctionCall (ExprDesc* Expr)
             }
 
             /* Call the function */
+            N8_CallType (Expr->Type + 1, 0);
             g_callind (CG_CallFlags (Expr->Type+1), ArgSize, PtrOffs);
 
         } else {
@@ -1103,6 +1134,7 @@ static void FunctionCall (ExprDesc* Expr)
             ** Since fastcall functions may never be variadic, we can use the
             ** index register for this purpose.
             */
+            N8_CallType (Expr->Type + 1, 1);
             g_callind (CF_STACK, ArgSize, PtrOffs);
         }
 
@@ -1121,6 +1153,10 @@ static void FunctionCall (ExprDesc* Expr)
         if (Expr->Sym && Expr->Sym->V.F.WrappedCall) {
             char tmp[64];
             StrBuf S = AUTO_STRBUF_INITIALIZER;
+
+            if (N8) {
+                Error ("wrapped-call is not supported with --cpu 65816");
+            }
 
             if (Expr->Sym->V.F.WrappedCallData == WRAPPED_CALL_USE_BANK) {
                 /* Store the bank attribute in tmp4 */
@@ -1164,6 +1200,7 @@ static void FunctionCall (ExprDesc* Expr)
 
             g_call (CG_CallFlags (Expr->Type), Expr->Sym->V.F.WrappedCall->Name, ArgSize);
         } else {
+            N8_CallType (Expr->Type, IsFastcall);
             g_call (CG_CallFlags (Expr->Type), (const char*) Expr->Name, ArgSize);
         }
 
@@ -1219,6 +1256,9 @@ static void Primary (ExprDesc* E)
             if (IS_Get (&Standard) >= STD_CC65) {
                 SymEntry* Entry;
                 NextToken ();
+                if (N8) {
+                    Error ("Computed goto is not supported with --cpu 65816");
+                }
                 Entry = AddLabelSym (CurTok.Ident, SC_REF | SC_GOTO_IND);
                 /* output its label */
                 E->Flags = E_RTYPE_RVAL | E_LOC_CODE | E_ADDRESS_OF;
@@ -1835,7 +1875,7 @@ static void PostInc (ExprDesc* Expr)
     */
 
     /* Emit smaller code if a char variable is at a constant location */
-    if ((Flags & CF_TYPEMASK) == CF_CHAR && ED_IsLocConst (Expr) && !IsTypeBitField (Expr->Type)) {
+    if (!N8 && (Flags & CF_TYPEMASK) == CF_CHAR && ED_IsLocConst (Expr) && !IsTypeBitField (Expr->Type)) {
 
         LoadExpr (CF_NONE, Expr);
         AddCodeLine ("inc %s", ED_GetLabelName (Expr, 0));
@@ -1894,7 +1934,7 @@ static void PostDec (ExprDesc* Expr)
     Flags = CG_TypeOf (Expr->Type);
 
     /* Emit smaller code if a char variable is at a constant location */
-    if ((Flags & CF_TYPEMASK) == CF_CHAR && ED_IsLocConst (Expr) && !IsTypeBitField (Expr->Type)) {
+    if (!N8 && (Flags & CF_TYPEMASK) == CF_CHAR && ED_IsLocConst (Expr) && !IsTypeBitField (Expr->Type)) {
 
         LoadExpr (CF_NONE, Expr);
         AddCodeLine ("dec %s", ED_GetLabelName (Expr, 0));

@@ -42,6 +42,7 @@
 #include "exprdesc.h"
 #include "global.h"
 #include "loadexpr.h"
+#include "n816.h"
 #include "segments.h"
 
 
@@ -174,7 +175,10 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
             }
         }
 
-        if (CS != 0) {
+        if (N8 && IsQualVolatile (Expr->Type)) {
+            Flags |= CF_VOLATILE;
+        }
+        if (CS != 0 && !N8) {
             First = CS_GetEntryCount (CS->Code);
         }
 
@@ -253,7 +257,7 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
         }
 
         /* Each access to a volatile object counts: tell the optimizer */
-        if (IsQualVolatile (Expr->Type)) {
+        if (!N8 && IsQualVolatile (Expr->Type)) {
             for (; First < CS_GetEntryCount (CS->Code); ++First) {
                 CS_GetEntry (CS->Code, First)->Flags |= CEF_VOLATILE;
             }

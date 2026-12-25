@@ -41,6 +41,7 @@
 #include "expr.h"
 #include "exprdesc.h"
 #include "loadexpr.h"
+#include "n816.h"
 #include "scanner.h"
 #include "shiftexpr.h"
 
@@ -214,7 +215,7 @@ void ShiftExpr (struct ExprDesc* Expr)
             ** signedness, and reduce the shift count by 8. If the remaining
             ** shift count is zero, we're done.
             */
-            if (Tok == TOK_SHR &&
+            if (!N8 && Tok == TOK_SHR &&
                 IsClassInt (Expr->Type) &&
                 !IsTypeFragBitField (Expr->Type) &&     /* Has a shift of its own */
                 SizeOf (Expr->Type) == SIZEOF_INT &&

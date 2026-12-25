@@ -56,6 +56,7 @@
 #include "symtab.h"
 #include "typeconv.h"
 #include "input.h"
+#include "n816.h"
 
 
 
@@ -231,7 +232,7 @@ static void ParseAutoDecl (Declarator* Decl)
     unsigned Size = SizeOf (Decl->Type);
 
     /* Check if this is a variable on the stack or in static memory */
-    if (IS_Get (&StaticLocals) == 0) {
+    if (IS_Get (&StaticLocals) == 0 || N8) {
 
         /* Add the symbol to the symbol table. The stack offset we use here
         ** may get corrected later.
@@ -272,6 +273,9 @@ static void ParseAutoDecl (Declarator* Decl)
                 ** variable is now located at offset 0 from the current c_sp.
                 */
                 F_AllocLocalSpace (CurrentFunc);
+                if (N8) {
+                    N8_Local (Sym->V.Offs, Size);
+                }
 
                 /* Generate code to copy the initialization data into the
                 ** variable space
@@ -282,6 +286,11 @@ static void ParseAutoDecl (Declarator* Decl)
 
                 ExprDesc Expr;
                 ED_Init (&Expr);
+
+                if (N8) {
+                    F_ReserveLocalSpace (CurrentFunc, Size);
+                    N8_Local (Sym->V.Offs, Size);
+                }
 
                 /* Allocate previously reserved local space */
                 F_AllocLocalSpace (CurrentFunc);
@@ -306,7 +315,11 @@ static void ParseAutoDecl (Declarator* Decl)
                 }
 
                 /* Push the value */
-                g_push (Flags | CG_TypeOf (Sym->Type), Expr.IVal);
+                if (N8) {
+                    g_putlocal (Flags | CG_TypeOf (Sym->Type), Sym->V.Offs, Expr.IVal);
+                } else {
+                    g_push (Flags | CG_TypeOf (Sym->Type), Expr.IVal);
+                }
 
                 /* This has to be done at sequence point */
                 DoDeferred (SQP_KEEP_NONE, &Expr);
@@ -327,6 +340,9 @@ static void ParseAutoDecl (Declarator* Decl)
             ** the space needed.
             */
             F_ReserveLocalSpace (CurrentFunc, Size);
+            if (N8) {
+                N8_Local (Sym->V.Offs, Size);
+            }
         }
 
     } else {
@@ -458,6 +474,9 @@ static void ParseStaticDecl (Declarator* Decl)
         /* Allocate a label and space for the variable in the BSS segment */
         AllocStorage (DataLabel, g_usebss, Size);
 
+    }
+    if (N8 && !IsQualVolatile (Decl->Type)) {
+        N8_OwnStatic (DataLabel, Size);
     }
 
     /* Cannot allocate an incomplete variable */

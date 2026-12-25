@@ -67,6 +67,7 @@
 #include "scanner.h"
 #include "segments.h"
 #include "standard.h"
+#include "n816.h"
 
 
 
@@ -131,6 +132,8 @@ static void Usage (void)
             "  --list-warnings\t\tList available warning types for -W\n"
             "  --local-strings\t\tEmit string literals immediately\n"
             "  --memory-model model\t\tSet the memory model\n"
+            "  --program-info file\t\tWhat the whole program does (65816)\n"
+            "  --program-info-out file\tWrite what this file does (65816)\n"
             "  --register-space b\t\tSet space available for register variables\n"
             "  --register-vars\t\tEnable register variables\n"
             "  --rodata-name seg\t\tSet the name of the RODATA segment\n"
@@ -141,7 +144,8 @@ static void Usage (void)
             "  --verbose\t\t\tIncrease verbosity\n"
             "  --version\t\t\tPrint the compiler version number\n"
             "  --warnings-as-errors\t\tTreat warnings as errors\n"
-            "  --writable-strings\t\tMake string literals writable\n",
+            "  --writable-strings\t\tMake string literals writable\n"
+            "  --zp-frame size\t\tZero page for the program's variables (65816)\n",
             ProgName);
 }
 
@@ -570,6 +574,40 @@ static void OptCodeSize (const char* Opt, const char* Arg)
         AbEnd ("Argument for %s is invalid", Opt);
     }
     IS_Set (&CodeSizeFactor, Factor);
+}
+
+
+
+static void OptProgInfo (const char* Opt attribute ((unused)), const char* Arg)
+/* --program-info file: what the whole program does (65816 only) */
+{
+    N8_ProgIn = Arg;
+}
+
+
+
+static void OptProgInfoOut (const char* Opt attribute ((unused)), const char* Arg)
+/* --program-info-out file: write what this file does (65816 only) */
+{
+    N8_ProgOut = Arg;
+}
+
+
+
+static void OptZPFrame (const char* Opt, const char* Arg)
+/* --zp-frame size: bytes of the zero page for variables (65816 only) */
+{
+    if (sscanf (Arg, "%d", &N8_ZPSize) != 1 || N8_ZPSize < 0 || N8_ZPSize > 200) {
+        AbEnd ("Argument for %s is invalid", Opt);
+    }
+}
+
+
+
+static void OptDumpTrees (const char* Opt attribute ((unused)), const char* Arg attribute ((unused)))
+/* --debug-trees: show the trees of each function (65816 only) */
+{
+    N8_DumpTrees = 1;
 }
 
 
@@ -1014,6 +1052,7 @@ int main (int argc, char* argv[])
         { "--debug-info",           0,      OptDebugInfo            },
         { "--debug-opt",            1,      OptDebugOpt             },
         { "--debug-opt-output",     0,      OptDebugOptOutput       },
+        { "--debug-trees",          0,      OptDumpTrees            },
         { "--dep-target",           1,      OptDepTarget            },
         { "--disable-opt",          1,      OptDisableOpt           },
         { "--eagerly-inline-funcs", 0,      OptEagerlyInlineFuncs   },
@@ -1025,6 +1064,8 @@ int main (int argc, char* argv[])
         { "--list-warnings",        0,      OptListWarnings         },
         { "--local-strings",        0,      OptLocalStrings         },
         { "--memory-model",         1,      OptMemoryModel          },
+        { "--program-info",         1,      OptProgInfo             },
+        { "--program-info-out",     1,      OptProgInfoOut          },
         { "--register-space",       1,      OptRegisterSpace        },
         { "--register-vars",        0,      OptRegisterVars         },
         { "--rodata-name",          1,      OptRodataName           },
@@ -1036,6 +1077,7 @@ int main (int argc, char* argv[])
         { "--version",              0,      OptVersion              },
         { "--warnings-as-errors",   0,      OptWarningsAsErrors     },
         { "--writable-strings",     0,      OptWritableStrings      },
+        { "--zp-frame",             1,      OptZPFrame              },
     };
 
     unsigned I;
@@ -1234,6 +1276,9 @@ int main (int argc, char* argv[])
         }
     }
     DefineCpuMacros ();
+
+    /* The 65816 has a code generator of its own */
+    N8 = CPU == CPU_65816;
 
     /* If no memory model was given, use the default */
     if (MemoryModel == MMODEL_UNKNOWN) {

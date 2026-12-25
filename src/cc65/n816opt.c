@@ -1,0 +1,2545 @@
+/* n816opt.c - 65816 code generator, part 2: makes a function's trees and statements simpler. See n816.h */
+
+#include <stdlib.h>
+#include <string.h>
+
+/* common */
+#include "check.h"
+#include "xmalloc.h"
+
+/* cc65 */
+#include "error.h"
+#include "n816.h"
+
+#define MIN16   (-32768L)
+#define MAX16   32767L
+#define MIN32   (-2147483648L)
+#define MAX32   2147483647L
+
+static Fn* F;                           /* the function in work */
+
+static long Mask (int Size)
+{
+    return Size == 1 ? 0xFFL : Size == 2 ? 0xFFFFL : 0xFFFFFFFFL;
+}
+
+static long Signed (long V, int Size)
+{
+    return Size == 1 ? (long) (signed char) V : Size == 2 ? (long) (short) V : (long) (int) V;
+}
+
+int N8_Power2 (unsigned long V)
+{
+    int I;
+    for (I = 0; I < 32; ++I) {
+        if (V == 1UL << I) {
+            return I;
+        }
+    }
+    return -1;
+}
+
+/*****************************************************************************/
+/*                              questions on trees                           */
+/*****************************************************************************/
+
+int N8_SameTree (const Node* A, const Node* B)
+{
+    if (A == B) {
+        return 1;
+    }
+    if (A == 0 || B == 0 || A->Op != B->Op || A->Size != B->Size || A->Vol || B->Vol) {
+        return 0;
+    }
+    switch (A->Op) {
+        case N_CONST:   return A->V == B->V;
+        case N_ADDR:    return A->V == B->V && A->S == B->S;
+        case N_VREG:    return A->R == B->R && A->V == B->V;
+        case N_EXT:     return A->Uns == B->Uns && N8_SameTree (A->A, B->A);
+        default:        return N8_SameTree (A->A, B->A) && N8_SameTree (A->B, B->B);
+    }
+}
+
+int N8_HasLoad (const Node* N, int VolatileOnly)
+{
+    if (N == 0) {
+        return 0;
+    }
+    if (N->Op == N_LOAD && (!VolatileOnly || N->Vol)) {
+        return 1;
+    }
+    return N8_HasLoad (N->A, VolatileOnly) || N8_HasLoad (N->B, VolatileOnly);
+}
+
+int N8_Uses (const Node* N, int R)
+/* How often does the tree read a register? */
+{
+    if (N == 0) {
+        return 0;
+    }
+    if (N->Op == N_VREG) {
+        return N->R == R;
+    }
+    return N8_Uses (N->A, R) + N8_Uses (N->B, R);
+}
+
+int N8_StUses (const Stmt* S, int R)
+{
+    int I, N = N8_Uses (S->A, R) + N8_Uses (S->B, R);
+    for (I = 0; S->Op == S_CALL && I < S->Count; ++I) {
+        N += N8_Uses (S->Arg[I], R);
+    }
+    return N;
+}
+
+/* ---- aliases ---- */
+
+typedef struct { const Node* Base; long Off; long Step; } Place;       /* Base + Off + (some multiple of Step), Step 0: exactly */
+
+static long Gcd (long A, long B)
+{
+    while (B) {
+        long T = A % B;
+        A = B;
+        B = T;
+    }
+    return A < 0 ? -A : A;
+}
+
+static long StepOf (const Node* N)
+/* The value is a multiple of the result (0: it is 0) */
+{
+    long A, B;
+    switch (N->Op) {
+        case N_CONST:   return Signed (N->V, N->Size) < 0 ? -Signed (N->V, N->Size) : N->V;
+        case N_SHL:     return N->B->Op == N_CONST ? StepOf (N->A) << N->B->V : 1;
+        case N_MUL:     A = StepOf (N->A); B = StepOf (N->B); return A * B > 0x4000 ? 1 : A * B;
+        case N_ADD: case N_SUB: return Gcd (StepOf (N->A), StepOf (N->B));
+        default:        return 1;
+    }
+}
+
+static int IsPointer (const Node* N)
+{
+    return N->Op == N_ADDR || (N->Op == N_ADD && (IsPointer (N->A) || IsPointer (N->B)));
+}
+
+static Place PlaceOf (const Node* A)
+{
+    Place P;
+    P.Base = 0;
+    P.Off = 0;
+    P.Step = 0;
+    if (A->Op == N_ADDR || A->Op == N_VREG || A->Op == N_LOAD) {
+        P.Base = A;
+        P.Off = A->Op == N_ADDR ? A->V : 0;
+    } else if (A->Op == N_CONST) {
+        P.Off = A->V;
+    } else if (A->Op == N_ADD) {
+        Place X = PlaceOf (A->A);
+        Place Y = PlaceOf (A->B);
+        const Node* Rest = 0;
+        if (Y.Base == 0 && Y.Step == 0) {               /* + a constant */
+            X.Off += Signed (Y.Off, 2);
+            return X;
+        }
+        if (IsPointer (A->B)) {
+            P = Y;
+            Rest = A->A;
+        } else if (IsPointer (A->A)) {
+            P = X;
+            Rest = A->B;
+        } else {
+            P.Base = A;
+            P.Step = 0;
+            return P;
+        }
+        P.Step = Gcd (P.Step, StepOf (Rest));
+    } else {
+        P.Base = A;
+    }
+    return P;
+}
+
+int N8_MayAlias (const Node* L, int LSize, const Node* S, int SSize)
+/* May memory at L be changed by a store to S? (both addresses at the same moment) */
+{
+    Place X = PlaceOf (L);
+    Place Y = PlaceOf (S);
+    int XSym = X.Base && X.Base->Op == N_ADDR;
+    int YSym = Y.Base && Y.Base->Op == N_ADDR;
+    if (LSize <= 0 || SSize <= 0) {
+        LSize = SSize = 0x10000;
+    }
+    if (XSym && YSym && X.Base->S != Y.Base->S) {
+        return 0;
+    }
+    if ((XSym && X.Base->S->Frame && !X.Base->S->Taken && !YSym) || (YSym && Y.Base->S->Frame && !Y.Base->S->Taken && !XSym)) {
+        return 0;
+    }
+    if ((XSym && YSym) || (X.Base == 0 && Y.Base == 0) || (X.Base && Y.Base && !XSym && !YSym && N8_SameTree (X.Base, Y.Base))) {
+        long G = Gcd (X.Step, Y.Step);
+        long D = Y.Off - X.Off;
+        if (G == 0) {
+            return D < LSize && -D < SSize;
+        }
+        D = ((D % G) + G) % G;
+        return !(D >= LSize && D + SSize <= G);
+    }
+    if ((X.Base == 0 && X.Step == 0 && YSym) || (Y.Base == 0 && Y.Step == 0 && XSym)) {
+        return 0;                       /* a number as the address, and a variable */
+    }
+    return 1;
+}
+
+int N8_Reads (const Node* N, const Node* Addr, int Size)
+/* Does the tree read memory that a store of Size bytes to Addr (0: a call, any memory) may change? */
+{
+    if (N == 0) {
+        return 0;
+    }
+    if (N->Op == N_LOAD) {
+        if (Addr) {
+            if (N8_MayAlias (N->A, N->Size, Addr, Size)) {
+                return 1;
+            }
+        } else {
+            Place X = PlaceOf (N->A);
+            if (!(X.Base && X.Base->Op == N_ADDR && X.Base->S->Frame && !X.Base->S->Taken)) {
+                return 1;
+            }
+        }
+    }
+    return N8_Reads (N->A, Addr, Size) || N8_Reads (N->B, Addr, Size);
+}
+
+int N8_Changes (const Stmt* S, const Node* N)
+/* May the statement change the value of the tree? */
+{
+    if (S->R >= 0 && N8_Uses (N, S->R)) {
+        return 1;
+    }
+    switch (S->Op) {
+        case S_STORE:   return N8_Reads (N, S->A, S->Size);
+        case S_COPY:    return N8_Reads (N, S->A, (int) S->N);
+        case S_CALL:
+        case S_ASM:     return N8_Reads (N, 0, 0);
+        default:        return 0;
+    }
+}
+
+/*****************************************************************************/
+/*                                   ranges                                  */
+/*****************************************************************************/
+
+static void Full (int Size, long* Min, long* Max)
+{
+    *Min = Size == 4 ? MIN32 : MIN16;
+    *Max = Size == 4 ? MAX32 : MAX16;
+}
+
+static void Fit (int Size, long* Min, long* Max)
+{
+    if (*Min < (Size == 4 ? MIN32 : MIN16) || *Max > (Size == 4 ? MAX32 : MAX16)) {
+        Full (Size, Min, Max);
+    }
+}
+
+void N8_Range (const Node* N, long* Min, long* Max)
+/* The range of the value as a signed number (a value of one byte: 0 to 255) */
+{
+    long A, B, C, D, K;
+    int Const;
+    if (N->Size == 1) {
+        *Min = N->Op == N_CONST ? N->V : 0;
+        *Max = N->Op == N_CONST ? N->V : 255;
+        return;
+    }
+    Full (N->Size, Min, Max);
+    switch (N->Op) {
+        case N_CONST:
+            *Min = *Max = Signed (N->V, N->Size);
+            return;
+        case N_ADDR: case N_LOAD:
+            return;
+        case N_VREG:
+            if (N->Size != F->V[N->R].Size) {
+                return;                 /* half of a long */
+            }
+            *Min = F->V[N->R].Min;
+            *Max = F->V[N->R].Max;
+            return;
+        case N_LO:
+            N8_Range (N->A, &A, &B);
+            if (A >= MIN16 && B <= MAX16) {
+                *Min = A;
+                *Max = B;
+            }
+            return;
+        case N_EXT:
+            if (N->A->Size == 1) {
+                *Min = N->Uns ? 0 : -128;
+                *Max = N->Uns ? 255 : 127;
+                if (N->A->Op == N_LO) {
+                    N8_Range (N->A->A, &A, &B);
+                    if (A >= *Min && B <= *Max) {
+                        *Min = A;
+                        *Max = B;
+                    }
+                }
+                return;
+            }
+            N8_Range (N->A, &A, &B);
+            if (N->Uns && A < 0) {
+                *Min = 0;
+                *Max = 65535;
+            } else {
+                *Min = A;
+                *Max = B;
+            }
+            return;
+        default:
+            break;
+    }
+    if (IS_CMP (N->Op)) {
+        *Min = 0;
+        *Max = 1;
+        return;
+    }
+    N8_Range (N->A, &A, &B);
+    if (N->B) {
+        N8_Range (N->B, &C, &D);
+    } else {
+        C = D = 0;
+    }
+    Const = N->B && N->B->Op == N_CONST;
+    K = C;
+    switch (N->Op) {
+        case N_ADD:     *Min = A + C; *Max = B + D; Fit (N->Size, Min, Max); break;
+        case N_SUB:     *Min = A - D; *Max = B - C; Fit (N->Size, Min, Max); break;
+        case N_NEG:     *Min = -B; *Max = -A; Fit (N->Size, Min, Max); break;
+        case N_COM:     *Min = ~B; *Max = ~A; break;
+        case N_MUL: {
+            long P = A * C, Q = A * D, R = B * C, S = B * D, T;
+            if (N->Size == 4 && (B - A > 0xFFFFFF || D - C > 0xFFFFFF)) {
+                break;
+            }
+            if (P > Q) { T = P; P = Q; Q = T; }
+            if (R > S) { T = R; R = S; S = T; }
+            *Min = P < R ? P : R;
+            *Max = Q > S ? Q : S;
+            Fit (N->Size, Min, Max);
+            break; }
+        case N_AND:
+            if (A >= 0 && C >= 0) { *Min = 0; *Max = B < D ? B : D; }
+            else if (A >= 0)      { *Min = 0; *Max = B; }
+            else if (C >= 0)      { *Min = 0; *Max = D; }
+            break;
+        case N_OR: case N_XOR:
+            if (A >= 0 && C >= 0) {
+                long M = B | D;
+                M |= M >> 1; M |= M >> 2; M |= M >> 4; M |= M >> 8; M |= M >> 16;
+                *Min = 0;
+                *Max = M;
+            }
+            break;
+        case N_SHL:
+            if (Const && K >= 0 && K < 16 && B - A < 0x10000) { *Min = A * (1L << K); *Max = B * (1L << K); Fit (N->Size, Min, Max); }
+            break;
+        case N_SHR:
+            if (A >= 0)          { *Min = Const ? A >> K : 0; *Max = Const ? B >> K : B; }
+            else if (Const && K) { *Min = 0; *Max = Mask (N->Size) >> K; }
+            break;
+        case N_ASR:
+            if (Const) { *Min = A >> K; *Max = B >> K; }
+            else       { *Min = A < 0 ? A : 0; *Max = B < 0 ? -1 : B; }
+            break;
+        case N_DIV:
+            if (Const && K > 0) { *Min = A / K; *Max = B / K; }
+            break;
+        case N_UDIV:
+            if (Const && K > 0) {
+                if (A >= 0)     { *Min = A / K; *Max = B / K; }
+                else if (K > 1) { *Min = 0; *Max = Mask (N->Size) / K; }
+            }
+            break;
+        case N_MOD:
+            if (Const && K > 0) { *Min = A >= 0 ? 0 : -(K - 1); *Max = B <= 0 ? 0 : K - 1; }
+            break;
+        case N_UMOD:
+            if (Const && K > 0) { *Min = 0; *Max = A >= 0 && B < K ? B : K - 1; }
+            break;
+        default:
+            break;
+    }
+}
+
+static int NonNeg (const Node* N)
+{
+    long A, B;
+    N8_Range (N, &A, &B);
+    return A >= 0;
+}
+
+/*****************************************************************************/
+/*                               simpler trees                               */
+/*****************************************************************************/
+
+static nop_t Swapped (nop_t Op)
+/* a OP b = b Swapped(OP) a */
+{
+    switch (Op) {
+        case N_LT:  return N_GT;
+        case N_GT:  return N_LT;
+        case N_LE:  return N_GE;
+        case N_GE:  return N_LE;
+        case N_ULT: return N_UGT;
+        case N_UGT: return N_ULT;
+        case N_ULE: return N_UGE;
+        case N_UGE: return N_ULE;
+        default:    return Op;
+    }
+}
+
+nop_t N8_Inverse (nop_t Op)
+{
+    switch (Op) {
+        case N_EQ:  return N_NE;
+        case N_NE:  return N_EQ;
+        case N_LT:  return N_GE;
+        case N_GE:  return N_LT;
+        case N_GT:  return N_LE;
+        case N_LE:  return N_GT;
+        case N_ULT: return N_UGE;
+        case N_UGE: return N_ULT;
+        case N_UGT: return N_ULE;
+        case N_ULE: return N_UGT;
+        default:    return Op;
+    }
+}
+
+static int IsConst (const Node* N, long V)
+{
+    return N && N->Op == N_CONST && N->V == V;
+}
+
+static int Compare (nop_t Op, long A, long B, int Size)
+{
+    unsigned long U = (unsigned long) (A & Mask (Size)), W = (unsigned long) (B & Mask (Size));
+    A = Signed (A, Size);
+    B = Signed (B, Size);
+    switch (Op) {
+        case N_EQ:  return A == B;
+        case N_NE:  return A != B;
+        case N_LT:  return A < B;
+        case N_GE:  return A >= B;
+        case N_GT:  return A > B;
+        case N_LE:  return A <= B;
+        case N_ULT: return U < W;
+        case N_UGE: return U >= W;
+        case N_UGT: return U > W;
+        case N_ULE: return U <= W;
+        default:    return 0;
+    }
+}
+
+static Node* Fold (const Node* N)
+/* The value of an operation with constant operands, 0: none */
+{
+    int Size = N->A->Size;
+    long A = N->A->V, B = N->B ? N->B->V : 0;
+    long SA = Signed (A, Size), SB = Signed (B, N->B ? N->B->Size : 2);
+    if (IS_CMP (N->Op)) {
+        return N8_Const (Compare (N->Op, A, B, Size), N->Size);
+    }
+    switch (N->Op) {
+        case N_ADD:     A = A + B; break;
+        case N_SUB:     A = A - B; break;
+        case N_AND:     A = A & B; break;
+        case N_OR:      A = A | B; break;
+        case N_XOR:     A = A ^ B; break;
+        case N_SHL:     A = A << (B & 31); break;
+        case N_SHR:     A = A >> (B & 31); break;
+        case N_ASR:     A = SA >> (B & 31); break;
+        case N_MUL:     A = (long) ((unsigned long) A * (unsigned long) B); break;
+        case N_NEG:     A = -A; break;
+        case N_COM:     A = ~A; break;
+        case N_DIV:     if (SB == 0) return 0; A = SA / SB; break;
+        case N_MOD:     if (SB == 0) return 0; A = SA % SB; break;
+        case N_UDIV:    if (B == 0) return 0; A = A / B; break;
+        case N_UMOD:    if (B == 0) return 0; A = A % B; break;
+        default:        return 0;
+    }
+    return N8_Const (A, N->Size);
+}
+
+static Node* Simp (Node* N);
+
+static Node* Widen (const Node* N)
+/* An operation on bytes of registers as one of 16 bits with the same value, 0: the value might not be the same */
+{
+    Node* A;
+    Node* B;
+    Node* W;
+    long Min, Max, V;
+    if (N->Op == N_CONST) {
+        return N8_Const (N->V, 2);
+    }
+    if (N->Op == N_LO) {
+        N8_Range (N->A, &Min, &Max);
+        if (N->A->Op != N_VREG || Min < 0 || Max > 255) {
+            return 0;
+        }
+        return N->A->Size == 2 ? N->A : N8_Lo (N->A, 2);
+    }
+    switch (N->Op) {
+        case N_ADD: case N_SUB: case N_AND: case N_OR: case N_XOR: case N_SHL: case N_SHR: case N_MUL:
+            break;
+        default:
+            return 0;
+    }
+    A = Widen (N->A);
+    if (A == 0) {
+        return 0;
+    }
+    if (N->B->Op == N_CONST) {
+        B = N->B;
+        V = B->V;
+        if (N->Op == N_ADD && V >= 0x80) {
+            N8_Range (A, &Min, &Max);
+            if (Min + V - 256 >= 0) {
+                return Simp (N8_Node (N_ADD, 2, A, N8_Const (V - 256, 2)));
+            }
+        }
+        B = N8_Const (V, 2);
+    } else {
+        B = Widen (N->B);
+        if (B == 0) {
+            return 0;
+        }
+    }
+    W = Simp (N8_Node (N->Op, 2, A, B));
+    N8_Range (W, &Min, &Max);
+    return Min >= 0 && Max <= 255 ? W : 0;
+}
+
+static Node* SimpCompare (Node* N)
+{
+    Node* A = N->A;
+    Node* B = N->B;
+    long AMin, AMax, BMin, BMax;
+    nop_t Op = N->Op;
+
+    if (A->Op == N_CONST) {
+        N = N8_Node (Swapped (Op), 2, B, A);
+        return SimpCompare (N);
+    }
+    if (A->Size == 1 && (Op == N_EQ || Op == N_NE || Op >= N_ULT)) {
+        Node* X = Widen (A);
+        Node* Y = X ? Widen (B) : 0;
+        if (Y) {
+            return Simp (N8_Node (Op, 2, X, Y));
+        }
+    }
+    if (A->Size > 1) {
+        N8_Range (A, &AMin, &AMax);
+        N8_Range (B, &BMin, &BMax);
+        if (AMin >= 0 && BMin >= 0) {                   /* no signs: the unsigned comparison is cheaper */
+            switch (Op) {
+                case N_LT: Op = N_ULT; break;
+                case N_LE: Op = N_ULE; break;
+                case N_GT: Op = N_UGT; break;
+                case N_GE: Op = N_UGE; break;
+                default: break;
+            }
+        }
+        if ((AMin >= 0 && BMin >= 0) || (Op >= N_EQ && Op < N_ULT)) {
+            /* known from the ranges? */
+            switch (Op) {
+                case N_EQ: if (AMax < BMin || BMax < AMin) return N8_Const (0, 2); break;
+                case N_NE: if (AMax < BMin || BMax < AMin) return N8_Const (1, 2); break;
+                case N_LT: case N_ULT: if (AMax < BMin) return N8_Const (1, 2); if (AMin >= BMax) return N8_Const (0, 2); break;
+                case N_GE: case N_UGE: if (AMax < BMin) return N8_Const (0, 2); if (AMin >= BMax) return N8_Const (1, 2); break;
+                case N_GT: case N_UGT: if (AMin > BMax) return N8_Const (1, 2); if (AMax <= BMin) return N8_Const (0, 2); break;
+                case N_LE: case N_ULE: if (AMin > BMax) return N8_Const (0, 2); if (AMax <= BMin) return N8_Const (1, 2); break;
+                default: break;
+            }
+        }
+        if (A->Size == 4 && AMin >= MIN16 && AMax <= MAX16 && BMin >= MIN16 && BMax <= MAX16) {
+            return Simp (N8_Node (Op, 2, N8_Lo (A, 2), N8_Lo (B, 2)));
+        }
+        if (A->Size == 4 && AMin >= 0 && AMax <= 65535 && BMin >= 0 && BMax <= 65535) {
+            return Simp (N8_Node (Op, 2, N8_Lo (A, 2), N8_Lo (B, 2)));          /* (Op is an unsigned one here) */
+        }
+    }
+    if (B->Op == N_CONST) {
+        long V = B->V, M = Mask (A->Size), Top = (M >> 1) + 1;
+        /* (< and >= are the comparisons the CPU has) */
+        if (Op == N_ULE) {
+            if (V == M) return N8_Const (1, 2);
+            Op = N_ULT; B = N8_Const (V + 1, B->Size);
+        } else if (Op == N_UGT) {
+            if (V == M) return N8_Const (0, 2);
+            Op = N_UGE; B = N8_Const (V + 1, B->Size);
+        } else if (Op == N_LE) {
+            if (V == Top - 1) return N8_Const (1, 2);
+            Op = N_LT; B = N8_Const (V + 1, B->Size);
+        } else if (Op == N_GT) {
+            if (V == Top - 1) return N8_Const (0, 2);
+            Op = N_GE; B = N8_Const (V + 1, B->Size);
+        }
+        V = B->V;
+        if (Op == N_ULT && V == 0) return N8_Const (0, 2);
+        if (Op == N_UGE && V == 0) return N8_Const (1, 2);
+        if (Op == N_ULT && V == 1) { Op = N_EQ; B = N8_Const (0, B->Size); V = 0; }
+        if (Op == N_UGE && V == 1) { Op = N_NE; B = N8_Const (0, B->Size); V = 0; }
+        if (Op == N_UGE && V == Top) { Op = N_LT; B = N8_Const (0, B->Size); V = 0; }           /* only the sign counts */
+        else if (Op == N_ULT && V == Top) { Op = N_GE; B = N8_Const (0, B->Size); V = 0; }
+        if (Op == N_EQ || Op == N_NE) {
+            if (V == 0 && IS_CMP (A->Op)) {
+                return Op == N_NE ? A : Simp (N8_Node (N8_Inverse (A->Op), 2, A->A, A->B));
+            }
+            if (V == 0 && A->Op == N_SUB) {
+                return Simp (N8_Node (Op, 2, A->A, A->B));
+            }
+            if (V == 0 && A->Op == N_NEG) {
+                return Simp (N8_Node (Op, 2, A->A, B));
+            }
+            if (A->Op == N_ADD && A->B->Op == N_CONST) {
+                return Simp (N8_Node (Op, 2, A->A, N8_Const (V - A->B->V, A->Size)));
+            }
+            if (A->Op == N_XOR && A->B->Op == N_CONST) {
+                return Simp (N8_Node (Op, 2, A->A, N8_Const (V ^ A->B->V, A->Size)));
+            }
+            if (V == 0 && A->Op == N_AND && A->Size == 2 && A->B->Op == N_CONST && A->B->V == 0x8000) {
+                return Simp (N8_Node (Op == N_EQ ? N_GE : N_LT, 2, A->A, B));
+            }
+            if (A->Op == N_EXT && A->A->Size == 1) {    /* a byte against a constant */
+                long S = A->Uns ? (V & 0xFF) : (Signed (V, 1) & Mask (A->Size));
+                if (S != V) return N8_Const (Op == N_NE, 2);
+                if (!A->Uns) {
+                    return Simp (N8_Node (Op, 2, A->A, N8_Const (V, 1)));
+                }
+            }
+        }
+        if ((Op == N_LT || Op == N_GE) && V == 0 && A->Op == N_EXT && !A->Uns) {        /* the sign of what is extended */
+            return Simp (N8_Node (Op, 2, A->A, N8_Const (0, A->A->Size)));
+        }
+    } else {
+        if (A->Op == N_EXT && B->Op == N_EXT && A->Uns == B->Uns && A->A->Size == B->A->Size && A->A->Size == 2) {
+            if (A->Uns) {
+                Op = Op == N_LT ? N_ULT : Op == N_GE ? N_UGE : Op == N_LE ? N_ULE : Op == N_GT ? N_UGT : Op;
+            }
+            return Simp (N8_Node (Op, 2, A->A, B->A));
+        }
+        if (N8_SameTree (A, B) && !N8_HasLoad (A, 1)) {
+            return N8_Const (Op == N_EQ || Op == N_LE || Op == N_GE || Op == N_ULE || Op == N_UGE, 2);
+        }
+    }
+    if (Op == N->Op && A == N->A && B == N->B) {
+        return N;
+    }
+    return N8_Node (Op, 2, A, B);
+}
+
+static int Commutes (nop_t Op)
+{
+    return Op == N_ADD || Op == N_AND || Op == N_OR || Op == N_XOR || Op == N_MUL || Op == N_EQ || Op == N_NE;
+}
+
+static Node* SimpAdd (Node* N)
+{
+    Node* A = N->A;
+    Node* B = N->B;
+    if (A->Op == N_CONST || (A->Op == N_ADDR && B->Op != N_CONST)) {
+        N = N8_Node (N_ADD, N->Size, B, A);
+        A = N->A;
+        B = N->B;
+    }
+    if (IsConst (B, 0)) {
+        return A;
+    }
+    if (A->Op == N_ADDR && B->Op == N_CONST) {
+        return N8_Addr (A->S, A->V + Signed (B->V, 2));
+    }
+    if (B->Op == N_CONST) {
+        if (A->Op == N_ADD && A->B->Op == N_CONST) {
+            return SimpAdd (N8_Node (N_ADD, N->Size, A->A, N8_Const (A->B->V + B->V, N->Size)));
+        }
+        if (A->Op == N_ADD && A->B->Op == N_ADDR) {
+            return N8_Node (N_ADD, N->Size, A->A, N8_Addr (A->B->S, A->B->V + Signed (B->V, 2)));
+        }
+        if (A->Op == N_SUB && A->A->Op == N_CONST) {
+            return N8_Node (N_SUB, N->Size, N8_Const (A->A->V + B->V, N->Size), A->B);
+        }
+        return N;
+    }
+    if (B->Op == N_ADDR) {
+        if (A->Op == N_ADD && A->B->Op == N_CONST) {
+            /* A constant in the index goes to the address if the rest of the index cannot be negative then: the CPU does not
+            ** wrap around at 64 KB, it reads from the next bank
+            */
+            if (Signed (A->B->V, 2) < 0 || NonNeg (A->A)) {
+                return SimpAdd (N8_Node (N_ADD, 2, A->A, N8_Addr (B->S, B->V + Signed (A->B->V, 2))));
+            }
+        }
+        return N;
+    }
+    if (B->Op == N_ADD && B->B->Op == N_CONST) {        /* a + (b + c) = (a + b) + c, also with an address */
+        return SimpAdd (N8_Node (N_ADD, N->Size, SimpAdd (N8_Node (N_ADD, N->Size, A, B->A)), B->B));
+    }
+    if (B->Op == N_ADD && B->B->Op == N_ADDR && !IsPointer (A)) {
+        return SimpAdd (N8_Node (N_ADD, 2, SimpAdd (N8_Node (N_ADD, 2, B->A, A)), B->B));
+    }
+    if (A->Op == N_ADD && (A->B->Op == N_CONST || (A->B->Op == N_ADDR && !IsPointer (B)))) {
+        return SimpAdd (N8_Node (N_ADD, N->Size, SimpAdd (N8_Node (N_ADD, N->Size, A->A, B)), A->B));
+    }
+    if (B->Op == N_NEG) {
+        return N8_Node (N_SUB, N->Size, A, B->A);
+    }
+    if (A->Op == N_NEG) {
+        return N8_Node (N_SUB, N->Size, B, A->A);
+    }
+    return N;
+}
+
+static Node* Simp (Node* N)
+/* N's operands are simple already */
+{
+    Node* A = N->A;
+    Node* B = N->B;
+    int Size = N->Size;
+    long Min, Max;
+
+    if (N->Op == N_CONST || N->Op == N_ADDR || N->Op == N_VREG || N->Op == N_LOAD) {
+        return N;
+    }
+    if (N->Op == N_EXT) {
+        if (A->Op == N_CONST) {
+            return N8_Const (N->Uns ? A->V : Signed (A->V, A->Size), Size);
+        }
+        if (A->Op == N_EXT && (A->Uns || !N->Uns)) {    /* (sign, then zeros: not one extension) */
+            N = N8_Ext (A->A, Size, A->Uns);
+            return N;
+        }
+        if (A->Op == N_LO && A->A->Size <= Size) {
+            N8_Range (A->A, &Min, &Max);
+            if (N->Uns ? Min >= 0 && Max <= Mask (A->Size) : Min >= -(Mask (A->Size) >> 1) - 1 && Max <= Mask (A->Size) >> 1) {
+                return N8_Ext (A->A, Size, N->Uns);     /* the value fits, nothing was cut off */
+            }
+        }
+        if (N->Uns && A->Size == 1 && A->Op >= N_ADD) {
+            Node* W = Widen (A);
+            if (W) {
+                return Size == 2 ? W : N8_Ext (W, Size, 1);
+            }
+        }
+        if (A->Op == N_AND && A->Size == 1 && N->Uns && A->A->Op == N_LO && A->A->A->Size == Size && A->B->Op == N_CONST) {
+            return Simp (N8_Node (N_AND, Size, A->A->A, N8_Const (A->B->V, Size)));
+        }
+        return N;
+    }
+    if (N->Op == N_LO) {
+        if (A->Op == N_CONST || A->Op == N_EXT) {
+            Node* L = N8_Lo (A, Size);
+            if (L->Op != N_LO || L->A != A) {
+                return L->Op == N_EXT || L->Op == N_LO ? Simp (L) : L;
+            }
+        }
+        if (A->Op == N_LO) {
+            return N8_Lo (A->A, Size);
+        }
+        if (A->Op == N_LOAD && !A->Vol) {               /* the low bytes come first in memory */
+            return N8_Node (N_LOAD, Size, A->A, 0);
+        }
+        if (A->Size == 4) {
+            switch (A->Op) {
+                case N_ADD: case N_SUB: case N_AND: case N_OR: case N_XOR: case N_MUL:
+                    return Simp (N8_Node (A->Op, Size, Simp (N8_Lo (A->A, Size)), Simp (N8_Lo (A->B, Size))));
+                case N_NEG: case N_COM:
+                    return Simp (N8_Node (A->Op, Size, Simp (N8_Lo (A->A, Size)), 0));
+                case N_SHL:
+                    if (A->B->Op == N_CONST) {
+                        if (A->B->V >= Size * 8) {
+                            return N8_Const (0, Size);
+                        }
+                        return Simp (N8_Node (N_SHL, Size, Simp (N8_Lo (A->A, Size)), A->B));
+                    }
+                    break;
+                case N_SHR: case N_ASR:
+                    if (A->A->Op == N_EXT && A->A->A->Size == 2 && Size == 2 && A->B->Op == N_CONST && A->B->V < 16) {
+                        return Simp (N8_Node (A->A->Uns ? N_SHR : N_ASR, 2, A->A->A, A->B));
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        /* one byte of an and, or with a constant that does nothing to it */
+        if (Size == 1 && A->Op == N_AND && A->B->Op == N_CONST && (A->B->V & 0xFF) == 0xFF) {
+            return Simp (N8_Lo (A->A, 1));
+        }
+        return N;
+    }
+    if (A->Op == N_CONST && (B == 0 || B->Op == N_CONST)) {
+        Node* C = Fold (N);
+        if (C) {
+            return C;
+        }
+    }
+    if (IS_CMP (N->Op)) {
+        return SimpCompare (N);
+    }
+    if (B && Commutes (N->Op) && A->Op == N_CONST) {
+        N = N8_Node (N->Op, Size, B, A);
+        A = N->A;
+        B = N->B;
+    }
+    switch (N->Op) {
+
+        case N_ADD:
+            return SimpAdd (N);
+
+        case N_SUB:
+            if (B->Op == N_CONST) {
+                return SimpAdd (N8_Node (N_ADD, Size, A, N8_Const (-B->V, Size)));
+            }
+            if (IsConst (A, 0)) {
+                return Simp (N8_Node (N_NEG, Size, B, 0));
+            }
+            if (A->Op == N_ADDR && B->Op == N_ADDR && A->S == B->S) {
+                return N8_Const (A->V - B->V, 2);
+            }
+            if (B->Op == N_NEG) {
+                return SimpAdd (N8_Node (N_ADD, Size, A, B->A));
+            }
+            if (A->Op == N_ADD && A->B->Op == N_CONST) {
+                return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_SUB, Size, A->A, B)), A->B));
+            }
+            if (B->Op == N_ADD && B->B->Op == N_CONST) {
+                return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_SUB, Size, A, B->A)), N8_Const (-B->B->V, Size)));
+            }
+            if (N8_SameTree (A, B) && !N8_HasLoad (A, 1)) {
+                return N8_Const (0, Size);
+            }
+            break;
+
+        case N_NEG:
+            if (A->Op == N_NEG) {
+                return A->A;
+            }
+            if (A->Op == N_SUB) {
+                return Simp (N8_Node (N_SUB, Size, A->B, A->A));
+            }
+            break;
+
+        case N_AND:
+            if (B->Op == N_CONST) {
+                if (B->V == 0 && !N8_HasLoad (A, 1)) {
+                    return B;
+                }
+                if (B->V == Mask (Size)) {
+                    return A;
+                }
+                if (A->Op == N_AND && A->B->Op == N_CONST) {
+                    return Simp (N8_Node (N_AND, Size, A->A, N8_Const (A->B->V & B->V, Size)));
+                }
+                if (Size > 1) {
+                    N8_Range (A, &Min, &Max);
+                    if (Min >= 0) {             /* the bits that are 0 already need no mask */
+                        long M = Max;
+                        M |= M >> 1; M |= M >> 2; M |= M >> 4; M |= M >> 8; M |= M >> 16;
+                        if ((B->V & M) == M) {
+                            return A;
+                        }
+                        if ((B->V & M) != B->V) {
+                            return Simp (N8_Node (N_AND, Size, A, N8_Const (B->V & M, Size)));
+                        }
+                    }
+                    if (B->V == 0xFF) {
+                        return Simp (N8_Ext (Simp (N8_Lo (A, 1)), Size, 1));
+                    }
+                    if (B->V < 0xFF && A->Op == N_EXT && A->A->Size == 1 && !A->Uns) {
+                        return Simp (N8_Node (N_AND, Size, N8_Ext (A->A, Size, 1), B));
+                    }
+                    if (Size == 4 && B->V <= 0xFFFF) {
+                        return Simp (N8_Ext (Simp (N8_Node (N_AND, 2, Simp (N8_Lo (A, 2)), N8_Const (B->V, 2))), 4, 1));
+                    }
+                }
+            }
+            break;
+
+        case N_OR:
+        case N_XOR:
+            if (IsConst (B, 0)) {
+                return A;
+            }
+            if (B->Op == N_CONST && B->V == Mask (Size)) {
+                return N->Op == N_OR ? B : Simp (N8_Node (N_COM, Size, A, 0));
+            }
+            if (B->Op == N_CONST && A->Op == N->Op && A->B->Op == N_CONST) {
+                return Simp (N8_Node (N->Op, Size, A->A, Fold (N8_Node (N->Op, Size, A->B, B))));
+            }
+            break;
+
+        case N_MUL:
+            if (B->Op == N_CONST) {
+                int P = N8_Power2 (B->V);
+                if (B->V == 0 && !N8_HasLoad (A, 1)) {
+                    return B;
+                }
+                if (P == 0) {
+                    return A;
+                }
+                if (P > 0) {
+                    return Simp (N8_Node (N_SHL, Size, A, N8_Const (P, 2)));
+                }
+                if (B->V == Mask (Size)) {
+                    return Simp (N8_Node (N_NEG, Size, A, 0));
+                }
+                if (A->Op == N_ADD && A->B->Op == N_CONST) {
+                    return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_MUL, Size, A->A, B)), N8_Const (A->B->V * B->V, Size)));
+                }
+                if (A->Op == N_MUL && A->B->Op == N_CONST) {
+                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (A->B->V * B->V, Size)));
+                }
+                if (A->Op == N_SHL && A->B->Op == N_CONST) {
+                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (B->V << A->B->V, Size)));
+                }
+            }
+            break;
+
+        case N_SHL:
+            if (B->Op == N_CONST) {
+                if (B->V == 0) {
+                    return A;
+                }
+                if (B->V >= Size * 8) {
+                    return N8_HasLoad (A, 1) ? N : N8_Const (0, Size);
+                }
+                if (A->Op == N_ADD && A->B->Op == N_CONST) {
+                    return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_SHL, Size, A->A, B)), N8_Const (A->B->V << B->V, Size)));
+                }
+                if (A->Op == N_SHL && A->B->Op == N_CONST) {
+                    return Simp (N8_Node (N_SHL, Size, A->A, N8_Const (A->B->V + B->V, 2)));
+                }
+                if (A->Op == N_MUL && A->B->Op == N_CONST) {
+                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (A->B->V << B->V, Size)));
+                }
+            }
+            break;
+
+        case N_SHR:
+        case N_ASR:
+            if (B->Op == N_CONST) {
+                if (B->V == 0) {
+                    return A;
+                }
+                if (N->Op == N_ASR && Size > 1 && NonNeg (A)) {
+                    return Simp (N8_Node (N_SHR, Size, A, B));
+                }
+                if (A->Op == N->Op && A->B->Op == N_CONST) {
+                    long K = A->B->V + B->V;
+                    if (K >= Size * 8) {
+                        if (N->Op == N_SHR) {
+                            return N8_HasLoad (A, 1) ? N : N8_Const (0, Size);
+                        }
+                        K = Size * 8 - 1;
+                    }
+                    return Simp (N8_Node (N->Op, Size, A->A, N8_Const (K, 2)));
+                }
+                if (Size > 1 && N->Op == N_SHR) {
+                    N8_Range (A, &Min, &Max);
+                    if (Min >= 0 && (Max >> B->V) == 0 && !N8_HasLoad (A, 1)) {
+                        return N8_Const (0, Size);
+                    }
+                }
+                if (Size == 4 && A->Op == N_EXT && A->A->Size == 2 && A->Uns && B->V < 16) {
+                    return N8_Ext (Simp (N8_Node (N_SHR, 2, A->A, B)), 4, 1);
+                }
+            }
+            break;
+
+        case N_DIV:
+        case N_MOD:
+            if (Size > 1 && NonNeg (A) && NonNeg (B)) {
+                return Simp (N8_Node (N->Op == N_DIV ? N_UDIV : N_UMOD, Size, A, B));
+            }
+            if (Size > 1 && B->Op == N_CONST) {
+                long V = Signed (B->V, Size);
+                if (V == 1 && N->Op == N_DIV) {
+                    return A;
+                }
+                if (V < 0 && N8_Power2 (-V) >= 0 && N8_Power2 (-V) < Size * 8 - 1) {
+                    int Div = N->Op == N_DIV;
+                    N = Simp (N8_Node (N->Op, Size, A, N8_Const (-V, Size)));
+                    return Div ? Simp (N8_Node (N_NEG, Size, N, 0)) : N;
+                }
+            }
+            break;
+
+        case N_UDIV:
+        case N_UMOD:
+            if (B->Op == N_CONST) {
+                int P = N8_Power2 (B->V);
+                if (P >= 0) {
+                    return N->Op == N_UDIV ? Simp (N8_Node (N_SHR, Size, A, N8_Const (P, 2)))
+                                           : Simp (N8_Node (N_AND, Size, A, N8_Const (B->V - 1, Size)));
+                }
+            }
+            if (Size == 4) {                    /* 16 bits are enough? */
+                long C, D;
+                N8_Range (A, &Min, &Max);
+                N8_Range (B, &C, &D);
+                if (Min >= 0 && Max <= 65535 && C >= 0 && D <= 65535) {
+                    return N8_Ext (Simp (N8_Node (N->Op, 2, Simp (N8_Lo (A, 2)), Simp (N8_Lo (B, 2)))), 4, 1);
+                }
+            }
+            break;
+
+        default:
+            break;
+    }
+    return N;
+}
+
+Node* N8_Simplify (Node* N)
+{
+    Node* A;
+    Node* B;
+    if (N == 0 || N->Op == N_CONST || N->Op == N_ADDR || N->Op == N_VREG) {
+        return N;
+    }
+    A = N8_Simplify (N->A);
+    B = N8_Simplify (N->B);
+    if (A != N->A || B != N->B) {
+        Node* M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        N = M;
+    }
+    return Simp (N);
+}
+
+static void SimplifyStmt (Stmt* S)
+{
+    int J;
+    {
+        S->A = N8_Simplify (S->A);
+        S->B = N8_Simplify (S->B);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            S->Arg[J] = N8_Simplify (S->Arg[J]);
+        }
+        if (S->Op == S_STORE && S->Size == 1) {
+            S->B = Simp (N8_Lo (S->B, 1));
+        }
+        if (S->Op == S_BRANCH) {
+            Node* C = S->A;
+            if (C->Op == N_NE && IsConst (C->B, 0)) {
+                C = C->A;
+            }
+            while (C->Op == N_EQ && IsConst (C->B, 0)) {
+                C = C->A;
+                S->Sense = !S->Sense;
+                if (C->Op == N_NE && IsConst (C->B, 0)) {
+                    C = C->A;
+                }
+            }
+            if (C->Op == N_EXT) {
+                C = C->A;
+            }
+            S->A = C;
+            if (C->Op == N_CONST || C->Op == N_ADDR) {
+                int Jump = (C->Op == N_ADDR || C->V != 0) == S->Sense;
+                S->Op = Jump ? S_JUMP : S_NOP;
+                S->A = 0;
+            }
+        }
+        if (S->Op == S_SWITCH && S->A->Op == N_CONST) {
+            for (J = 0; J < S->Count; ++J) {
+                if ((S->CaseV[J] & Mask (S->A->Size)) == S->A->V) {
+                    S->L = S->CaseL[J];
+                    break;
+                }
+            }
+            S->Op = S_JUMP;
+            S->A = 0;
+        }
+    }
+}
+
+/*****************************************************************************/
+/*                              flow of control                              */
+/*****************************************************************************/
+
+Block* N8_Blocks = 0;
+int    N8_BlockCount = 0;
+static int* LabelAt;                    /* statement of each label */
+static int  LabelAtSize = 0;
+
+static int IsEnd (const Stmt* S)
+{
+    return S->Op == S_JUMP || S->Op == S_RET || S->Op == S_SWITCH;
+}
+
+static void FindLabels (void)
+{
+    int I;
+    if (LabelAtSize == 0) {
+        LabelAtSize = 0x10000;
+        LabelAt = xmalloc (LabelAtSize * sizeof (int));
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->Op == S_LABEL) {
+            LabelAt[F->St[I]->L & 0xFFFF] = I;
+        }
+    }
+}
+
+static void Compact (void)
+{
+    int I, N = 0;
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->Op != S_NOP) {
+            F->St[N++] = F->St[I];
+        }
+    }
+    F->StCount = N;
+}
+
+static int Final (int L)
+/* Where a jump to the label really ends */
+{
+    int N;
+    for (N = 0; N < 20; ++N) {
+        int I = LabelAt[L & 0xFFFF];
+        while (I < F->StCount && (F->St[I]->Op == S_LABEL || F->St[I]->Op == S_NOP)) {
+            ++I;
+        }
+        if (I < F->StCount && F->St[I]->Op == S_JUMP && F->St[I]->L != L) {
+            L = F->St[I]->L;
+        } else {
+            break;
+        }
+    }
+    /* one label is enough for a place */
+    {
+        int I = LabelAt[L & 0xFFFF];
+        while (I > 0 && F->St[I - 1]->Op == S_LABEL) {
+            --I;
+        }
+        return F->St[I]->L;
+    }
+}
+
+static int CleanJumps (void)
+/* Jumps to jumps, code no one reaches, labels no one uses */
+{
+    int I, J, Change = 0, Dead = 0;
+    static unsigned char Used[0x10000];
+    Compact ();
+    FindLabels ();
+    memset (Used, 0, sizeof (Used));
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        if (S->Op == S_LABEL) {
+            Dead = 0;
+        } else if (Dead) {
+            S->Op = S_NOP;
+            Change = 1;
+            continue;
+        }
+        if (S->Op == S_JUMP || S->Op == S_BRANCH || S->Op == S_SWITCH) {
+            int L = Final (S->L);
+            if (L != S->L) {
+                S->L = L;
+                Change = 1;
+            }
+            for (J = 0; S->Op == S_SWITCH && J < S->Count; ++J) {
+                S->CaseL[J] = Final (S->CaseL[J]);
+            }
+        }
+        if (IsEnd (S)) {
+            Dead = 1;
+        }
+    }
+    Compact ();
+    FindLabels ();
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        if (S->Op == S_JUMP || S->Op == S_BRANCH) {
+            /* a jump to the next statement; a branch around a jump */
+            for (J = I + 1; J < F->StCount && F->St[J]->Op == S_LABEL && F->St[J]->L != S->L; ++J) {
+            }
+            if (J < F->StCount && F->St[J]->Op == S_LABEL && (S->Op == S_JUMP || !N8_HasLoad (S->A, 1))) {
+                S->Op = S_NOP;
+                Change = 1;
+                continue;
+            }
+            if (S->Op == S_BRANCH && I + 1 < F->StCount && F->St[I + 1]->Op == S_JUMP) {
+                for (J = I + 2; J < F->StCount && F->St[J]->Op == S_LABEL && F->St[J]->L != S->L; ++J) {
+                }
+                if (J < F->StCount && F->St[J]->Op == S_LABEL) {
+                    S->L = F->St[I + 1]->L;
+                    S->Sense = !S->Sense;
+                    F->St[I + 1]->Op = S_NOP;
+                    Change = 1;
+                }
+            }
+            Used[S->L & 0xFFFF] = 1;
+        }
+        if (S->Op == S_SWITCH) {
+            Used[S->L & 0xFFFF] = 1;
+            for (J = 0; J < S->Count; ++J) {
+                Used[S->CaseL[J] & 0xFFFF] = 1;
+            }
+        }
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->Op == S_LABEL && !Used[F->St[I]->L & 0xFFFF]) {
+            F->St[I]->Op = S_NOP;
+            Change = 1;
+        }
+    }
+    Compact ();
+    return Change;
+}
+
+static void MakeBlocks (void)
+{
+    int I, J, B;
+    static int* BlockOf = 0;
+    static int BlockOfSize = 0;
+    for (I = 0; I < N8_BlockCount; ++I) {
+        xfree (N8_Blocks[I].Succ);
+        xfree (N8_Blocks[I].In);
+        xfree (N8_Blocks[I].Out);
+        xfree (N8_Blocks[I].Use);
+        xfree (N8_Blocks[I].Def);
+    }
+    xfree (N8_Blocks);
+    N8_Blocks = xmalloc ((F->StCount + 1) * sizeof (Block));
+    memset (N8_Blocks, 0, (F->StCount + 1) * sizeof (Block));
+    N8_BlockCount = 0;
+    if (BlockOfSize < F->StCount) {
+        BlockOfSize = F->StCount + 100;
+        BlockOf = xrealloc (BlockOf, BlockOfSize * sizeof (int));
+    }
+    FindLabels ();
+    for (I = 0; I < F->StCount; ++I) {
+        if (I == 0 || F->St[I]->Op == S_LABEL || F->St[I - 1]->Op == S_BRANCH || IsEnd (F->St[I - 1])) {
+            if (I) {
+                N8_Blocks[N8_BlockCount - 1].End = I;
+            }
+            N8_Blocks[N8_BlockCount++].First = I;
+        }
+        BlockOf[I] = N8_BlockCount - 1;
+    }
+    if (N8_BlockCount) {
+        N8_Blocks[N8_BlockCount - 1].End = F->StCount;
+    }
+    for (B = 0; B < N8_BlockCount; ++B) {
+        Block* K = &N8_Blocks[B];
+        const Stmt* S = F->St[K->End - 1];
+        K->Succ = xmalloc (((S->Op == S_SWITCH ? S->Count : 0) + 2) * sizeof (int));
+        if (S->Op == S_JUMP || S->Op == S_BRANCH || S->Op == S_SWITCH) {
+            K->Succ[K->SuccCount++] = BlockOf[LabelAt[S->L & 0xFFFF]];
+        }
+        for (J = 0; S->Op == S_SWITCH && J < S->Count; ++J) {
+            K->Succ[K->SuccCount++] = BlockOf[LabelAt[S->CaseL[J] & 0xFFFF]];
+        }
+        if (!IsEnd (S) && B + 1 < N8_BlockCount) {
+            K->Succ[K->SuccCount++] = B + 1;
+        }
+    }
+    /* loops: a jump back to a block, from there to the jump everything is in the loop (nearly true, it is only for weights) */
+    for (B = 0; B < N8_BlockCount; ++B) {
+        for (J = 0; J < N8_Blocks[B].SuccCount; ++J) {
+            int T = N8_Blocks[B].Succ[J];
+            for (I = T; I <= B; ++I) {
+                ++N8_Blocks[I].Depth;
+            }
+        }
+    }
+}
+
+static void NoteUses (const Node* N, unsigned* Use, const unsigned* Def)
+{
+    if (N == 0) {
+        return;
+    }
+    if (N->Op == N_VREG && (Def == 0 || !BIT_GET (Def, N->R))) {
+        BIT_SET (Use, N->R);
+    }
+    NoteUses (N->A, Use, Def);
+    NoteUses (N->B, Use, Def);
+}
+
+void N8_StNoteUses (const Stmt* S, unsigned* Use, const unsigned* Def)
+{
+    int J;
+    NoteUses (S->A, Use, Def);
+    NoteUses (S->B, Use, Def);
+    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+        NoteUses (S->Arg[J], Use, Def);
+    }
+}
+
+void N8_Liveness (Fn* Func)
+{
+    int B, I, J, Change;
+    int W;
+    F = Func;
+    W = (F->VCount + 31) / 32 + 1;
+    MakeBlocks ();
+    for (B = 0; B < N8_BlockCount; ++B) {
+        Block* K = &N8_Blocks[B];
+        K->In = xmalloc (W * 4);
+        K->Out = xmalloc (W * 4);
+        K->Use = xmalloc (W * 4);
+        K->Def = xmalloc (W * 4);
+        memset (K->In, 0, W * 4);
+        memset (K->Out, 0, W * 4);
+        memset (K->Use, 0, W * 4);
+        memset (K->Def, 0, W * 4);
+        for (I = K->First; I < K->End; ++I) {
+            const Stmt* S = F->St[I];
+            N8_StNoteUses (S, K->Use, K->Def);
+            if (S->R >= 0) {
+                BIT_SET (K->Def, S->R);
+            }
+        }
+    }
+    do {
+        Change = 0;
+        for (B = N8_BlockCount - 1; B >= 0; --B) {
+            Block* K = &N8_Blocks[B];
+            for (I = 0; I < W; ++I) {
+                unsigned Out = 0, In;
+                for (J = 0; J < K->SuccCount; ++J) {
+                    Out |= N8_Blocks[K->Succ[J]].In[I];
+                }
+                In = K->Use[I] | (Out & ~K->Def[I]);
+                if (Out != K->Out[I] || In != K->In[I]) {
+                    K->Out[I] = Out;
+                    K->In[I] = In;
+                    Change = 1;
+                }
+            }
+        }
+    } while (Change);
+}
+
+static void SimplifyAll (void)
+{
+    int I;
+    for (I = 0; I < F->StCount; ++I) {
+        SimplifyStmt (F->St[I]);
+    }
+}
+
+static int Thread (void)
+/* A jump to a branch whose condition is known there: "r = 1; jump l ... l: if (r)" of && and || goes straight on. Also a
+** statement that only returns what was just computed.
+*/
+{
+    int B, I, Change = 0;
+    MakeBlocks ();
+    for (B = 0; B < N8_BlockCount; ++B) {
+        const Block* K = &N8_Blocks[B];
+        Stmt* End = F->St[K->End - 1];
+        const Stmt* Set = End;
+        Stmt* Test;
+        Node* C;
+        Node* V;
+        int T, At;
+        if (End->Op == S_JUMP) {
+            At = LabelAt[End->L & 0xFFFF];
+            Set = K->End - 2 >= K->First ? F->St[K->End - 2] : 0;
+        } else if (End->Op == S_ASSIGN && K->End < F->StCount && F->St[K->End]->Op == S_LABEL) {
+            At = K->End;
+        } else {
+            continue;
+        }
+        if (Set == 0 || Set->Op != S_ASSIGN || (Set->A->Op != N_CONST && Set->A->Op != N_ADDR)) {
+            continue;
+        }
+        while (At < F->StCount && F->St[At]->Op == S_LABEL) {
+            ++At;
+        }
+        if (At >= F->StCount) {
+            continue;
+        }
+        Test = F->St[At];
+        if (Test->Op != S_BRANCH || N8_HasLoad (Test->A, 0)) {
+            continue;
+        }
+        /* only of this register? */
+        {
+            Node Tmp = *Test->A;
+            Node* X = &Tmp;
+            int Other = 0;
+            for (I = 0; I < F->VCount && !Other; ++I) {
+                Other = I != Set->R && N8_Uses (X, I);
+            }
+            if (Other || !N8_Uses (X, Set->R)) {
+                continue;
+            }
+        }
+        C = N8_Replace (Test->A, Set->R, Set->A);
+        V = N8_Simplify (C);
+        if (V->Op != N_CONST && V->Op != N_ADDR) {
+            continue;
+        }
+        if ((V->Op == N_ADDR || V->V != 0) == Test->Sense) {
+            T = Test->L;
+        } else {
+            /* behind the branch: it needs a label there */
+            if (At + 1 < F->StCount && F->St[At + 1]->Op == S_LABEL) {
+                T = F->St[At + 1]->L;
+            } else {
+                Stmt* L = N8_NewStmt (S_LABEL);
+                L->L = T = N8_NewLabel ();
+                N8_InsertStmt (F, At + 1, L);
+                if (End->Op != S_JUMP) {
+                    End = F->St[K->End - 1];
+                }
+                {
+                    Stmt* J = N8_NewStmt (S_JUMP);
+                    J->L = T;
+                    if (End->Op == S_JUMP) {
+                        End->L = T;
+                    } else {
+                        N8_InsertStmt (F, K->End + (At + 1 <= K->End - 1), J);
+                    }
+                }
+                return 1;               /* (the blocks have moved) */
+            }
+        }
+        if (End->Op == S_JUMP) {
+            if (End->L == T) {
+                continue;
+            }
+            End->L = T;
+            Change = 1;
+        } else {
+            Stmt* J = N8_NewStmt (S_JUMP);
+            J->L = T;
+            N8_InsertStmt (F, K->End, J);
+            return 1;
+        }
+    }
+    return Change;
+}
+
+/*****************************************************************************/
+/*                      ranges on the way through the function               */
+/*****************************************************************************/
+
+/* The range of each register at the beginning of each block. While the statements of a block are looked at, the ranges in F->V are
+** those of that place; else they are those of all assignments together.
+*/
+
+typedef struct { long Min, Max; } Range;
+static Range* BIn = 0;                  /* for each block RCount ranges */
+static int* BVisits;                    /* 0: no way leads there */
+static int RCount, RBlocks;
+static long* Steps = 0;                 /* the numbers in the function: a range that grows goes on to the next one */
+static int StepCount, StepMax;
+
+static void Bounds (int R, long* Min, long* Max)
+/* What the register can hold at most */
+{
+    const VReg* V = &F->V[R];
+    Full (V->Size, Min, Max);
+    if (V->Narrow) {
+        *Min = V->Uns ? 0 : -128;
+        *Max = V->Uns ? 255 : 127;
+    }
+}
+
+static void NoteSteps (const Node* N)
+{
+    int I;
+    if (N == 0) {
+        return;
+    }
+    if (IS_CMP (N->Op) && N->B->Op == N_CONST) {
+        for (I = -1; I < 2; ++I) {
+            if (StepCount == StepMax) {
+                StepMax = StepMax ? 2 * StepMax : 100;
+                Steps = xrealloc (Steps, StepMax * sizeof (long));
+            }
+            Steps[StepCount++] = (N->B->Size == 1 ? N->B->V : Signed (N->B->V, N->B->Size)) + I;
+        }
+    }
+    NoteSteps (N->A);
+    NoteSteps (N->B);
+}
+
+static int ValueReg (const Node* N)
+/* Is the value that of a register, perhaps cut and extended again? */
+{
+    if (N->Op == N_VREG) {
+        return N->Size == F->V[N->R].Size || (N->V == 0 && F->V[N->R].Min >= MIN16 && F->V[N->R].Max <= MAX16) ? N->R : -1;
+    }
+    if (N->Op == N_EXT || N->Op == N_LO) {
+        int R = ValueReg (N->A);
+        if (R >= 0) {
+            long Min = F->V[R].Min, Max = F->V[R].Max;
+            const Node* Cut = N->Op == N_LO ? N : N->A;
+            if (N->Op == N_EXT && N->A->Size == 1 && !N->Uns) {
+                return Min >= -128 && Max <= 127 ? R : -1;
+            }
+            if (Cut->Size == 1 || (N->Op == N_EXT && N->Uns)) {
+                return Min >= 0 && Max <= (Cut->Size == 1 ? 255 : MAX16) ? R : -1;
+            }
+            return Min >= MIN16 && Max <= MAX16 ? R : -1;
+        }
+    }
+    return -1;
+}
+
+static int Limit (Range* X, nop_t Op, long Min, long Max, int Bytes)
+/* x OP y is true, y is from Min to Max. Returns 0 if that cannot be */
+{
+    switch (Op) {
+        case N_EQ:
+            if (Min > X->Min) { X->Min = Min; }
+            if (Max < X->Max) { X->Max = Max; }
+            break;
+        case N_NE:
+            if (Min == Max && X->Min == Min) { ++X->Min; }
+            if (Min == Max && X->Max == Min) { --X->Max; }
+            break;
+        case N_LT: case N_LE:
+            if (Bytes) { break; }
+            Max -= Op == N_LT;
+            if (Max < X->Max) { X->Max = Max; }
+            break;
+        case N_GT: case N_GE:
+            if (Bytes) { break; }
+            Min += Op == N_GT;
+            if (Min > X->Min) { X->Min = Min; }
+            break;
+        case N_ULT: case N_ULE:
+            if (Min < 0) { break; }
+            Max -= Op == N_ULT;
+            if (X->Min < 0) { X->Min = 0; }
+            if (Max < X->Max) { X->Max = Max; }
+            break;
+        case N_UGT: case N_UGE:
+            if (Min < 0 || X->Min < 0) { break; }
+            Min += Op == N_UGT;
+            if (Min > X->Min) { X->Min = Min; }
+            break;
+        default:
+            break;
+    }
+    return X->Min <= X->Max;
+}
+
+static int Learn (const Node* C, int True, Range* X)
+/* What the condition tells about the registers. 0: it cannot be */
+{
+    int R;
+    long Min, Max;
+    if (IS_CMP (C->Op)) {
+        nop_t Op = True ? C->Op : N8_Inverse (C->Op);
+        int Bytes = C->A->Size == 1;
+        R = ValueReg (C->A);
+        if (R >= 0 && R < RCount && (!Bytes || F->V[R].Min >= 0)) {
+            N8_Range (C->B, &Min, &Max);
+            if (!Limit (&X[R], Op, Min, Max, Bytes)) {
+                return 0;
+            }
+        }
+        R = ValueReg (C->B);
+        if (R >= 0 && R < RCount && (!Bytes || F->V[R].Min >= 0)) {
+            N8_Range (C->A, &Min, &Max);
+            return Limit (&X[R], Swapped (Op), Min, Max, Bytes);
+        }
+        return 1;
+    }
+    R = ValueReg (C);
+    return R < 0 || R >= RCount || Limit (&X[R], True ? N_NE : N_EQ, 0, 0, 0);
+}
+
+static int Join (int B, const Range* X)
+/* One more way into the block. Did it change something? */
+{
+    Range* In = BIn + B * RCount;
+    int I, J, Change = 0;
+    if (BVisits[B]++ == 0) {
+        memcpy (In, X, RCount * sizeof (Range));
+        return 1;
+    }
+    for (I = 0; I < RCount; ++I) {
+        long Min, Max;
+        if (X[I].Min >= In[I].Min && X[I].Max <= In[I].Max) {
+            continue;
+        }
+        Bounds (I, &Min, &Max);
+        if (X[I].Min < In[I].Min) {
+            long To = X[I].Min;
+            if (BVisits[B] > 4) {
+                To = Min;
+                for (J = 0; J < StepCount && BVisits[B] < 200; ++J) {
+                    if (Steps[J] <= X[I].Min && Steps[J] > To) { To = Steps[J]; }
+                }
+            }
+            In[I].Min = To;
+        }
+        if (X[I].Max > In[I].Max) {
+            long To = X[I].Max;
+            if (BVisits[B] > 4) {
+                To = Max;
+                for (J = 0; J < StepCount && BVisits[B] < 200; ++J) {
+                    if (Steps[J] >= X[I].Max && Steps[J] < To) { To = Steps[J]; }
+                }
+            }
+            In[I].Max = To;
+        }
+        Change = 1;
+    }
+    return Change;
+}
+
+void N8_RangesAt (int B)
+/* F->V gets the ranges at the beginning of the block */
+{
+    int I;
+    for (I = 0; I < RCount; ++I) {
+        if (BVisits[B]) {
+            F->V[I].Min = BIn[B * RCount + I].Min;
+            F->V[I].Max = BIn[B * RCount + I].Max;
+        } else {
+            Bounds (I, &F->V[I].Min, &F->V[I].Max);
+        }
+    }
+}
+
+void N8_RangesAfter (const Stmt* S)
+/* .. behind the statement */
+{
+    long A, B, Min, Max;
+    if (S->R < 0) {
+        return;
+    }
+    Bounds (S->R, &Min, &Max);
+    if (S->Op == S_ASSIGN) {
+        N8_Range (S->A, &A, &B);
+        if (A >= Min && B <= Max) {
+            Min = A;
+            Max = B;
+        }
+    }
+    F->V[S->R].Min = Min;
+    F->V[S->R].Max = Max;
+}
+
+void N8_FlowRanges (Fn* Func)
+/* (the blocks have just been made) */
+{
+    int I, B, Change;
+    Range* X;
+    F = Func;
+    RCount = F->VCount;
+    RBlocks = N8_BlockCount;
+    BIn = xrealloc (BIn, (RBlocks * RCount + 1) * sizeof (Range));
+    BVisits = xrealloc (BVisits, (RBlocks + 1) * sizeof (int));
+    memset (BVisits, 0, (RBlocks + 1) * sizeof (int));
+    StepCount = 0;
+    for (I = 0; I < F->StCount; ++I) {
+        NoteSteps (F->St[I]->A);
+    }
+    X = xmalloc ((RCount + 1) * sizeof (Range));
+    for (I = 0; I < RCount; ++I) {
+        Bounds (I, &X[I].Min, &X[I].Max);
+    }
+    if (RBlocks) {
+        Join (0, X);
+    }
+    do {
+        Change = 0;
+        for (B = 0; B < RBlocks; ++B) {
+            const Block* K = &N8_Blocks[B];
+            const Stmt* Last = F->St[K->End - 1];
+            if (BVisits[B] == 0) {
+                continue;
+            }
+            N8_RangesAt (B);
+            for (I = K->First; I < K->End; ++I) {
+                N8_RangesAfter (F->St[I]);
+            }
+            for (I = 0; I < K->SuccCount; ++I) {
+                int J, Can = 1;
+                for (J = 0; J < RCount; ++J) {
+                    X[J].Min = F->V[J].Min;
+                    X[J].Max = F->V[J].Max;
+                }
+                if (Last->Op == S_BRANCH && K->SuccCount == 2 && K->Succ[0] != K->Succ[1]) {
+                    Can = Learn (Last->A, I == 0 ? Last->Sense : !Last->Sense, X);
+                }
+                if (Can) {
+                    Change |= Join (K->Succ[I], X);
+                }
+            }
+        }
+    } while (Change);
+    /* all assignments together */
+    for (I = 0; I < RCount; ++I) {
+        X[I].Min = 1;
+        X[I].Max = 0;
+        if (F->V[I].Param || I == F->VArgBase) {
+            Bounds (I, &X[I].Min, &X[I].Max);
+        }
+    }
+    for (B = 0; B < RBlocks; ++B) {
+        const Block* K = &N8_Blocks[B];
+        N8_RangesAt (B);
+        for (I = K->First; I < K->End; ++I) {
+            int R = F->St[I]->R;
+            N8_RangesAfter (F->St[I]);
+            if (R >= 0) {
+                if (X[R].Min > X[R].Max) {
+                    X[R].Min = F->V[R].Min;
+                    X[R].Max = F->V[R].Max;
+                } else {
+                    if (F->V[R].Min < X[R].Min) { X[R].Min = F->V[R].Min; }
+                    if (F->V[R].Max > X[R].Max) { X[R].Max = F->V[R].Max; }
+                }
+            }
+        }
+    }
+    for (I = 0; I < RCount; ++I) {
+        if (X[I].Min > X[I].Max) {
+            Bounds (I, &X[I].Min, &X[I].Max);
+        }
+        F->V[I].Min = X[I].Min;
+        F->V[I].Max = X[I].Max;
+    }
+    xfree (X);
+}
+
+static void KeepRanges (Range** Old)
+/* Those of all assignments together: put aside, and back */
+{
+    int I;
+    if (*Old == 0) {
+        *Old = xmalloc ((RCount + 1) * sizeof (Range));
+        for (I = 0; I < RCount; ++I) {
+            (*Old)[I].Min = F->V[I].Min;
+            (*Old)[I].Max = F->V[I].Max;
+        }
+    } else {
+        for (I = 0; I < RCount; ++I) {
+            F->V[I].Min = (*Old)[I].Min;
+            F->V[I].Max = (*Old)[I].Max;
+        }
+        xfree (*Old);
+        *Old = 0;
+    }
+}
+
+static void SimplifyWithRanges (void)
+{
+    int B, I;
+    Range* All = 0;
+    MakeBlocks ();
+    N8_FlowRanges (F);
+    KeepRanges (&All);
+    for (B = 0; B < N8_BlockCount; ++B) {
+        N8_RangesAt (B);
+        for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
+            SimplifyStmt (F->St[I]);
+            N8_RangesAfter (F->St[I]);
+        }
+    }
+    KeepRanges (&All);
+}
+
+/*****************************************************************************/
+/*                           registers for variables                         */
+/*****************************************************************************/
+
+typedef struct { Sym8* S; int V, Size, Votes, R, Stored, Part; } Access;
+static Access* Acc;
+static int AccCount, AccMax;
+
+static Access* FindAccess (Sym8* S, long V, int Size)
+{
+    int I;
+    for (I = 0; I < AccCount; ++I) {
+        if (Acc[I].S == S && Acc[I].V == V && Acc[I].Size == Size) {
+            return &Acc[I];
+        }
+    }
+    if (AccCount == AccMax) {
+        AccMax = AccMax ? 2 * AccMax : 64;
+        Acc = xrealloc (Acc, AccMax * sizeof (Access));
+    }
+    memset (&Acc[AccCount], 0, sizeof (Access));
+    Acc[AccCount].S = S;
+    Acc[AccCount].V = (int) V;
+    Acc[AccCount].Size = Size;
+    return &Acc[AccCount++];
+}
+
+static int IsVariable (const Sym8* S)
+/* May it become registers? */
+{
+    return S->Frame || S->Own == 2;
+}
+
+static void NoteAccess (const Node* N, int Parent)
+/* Parent: 1 = extended with zeros, 2 = with the sign, 0 = else */
+{
+    if (N == 0) {
+        return;
+    }
+    if (N->Op == N_ADDR && IsVariable (N->S)) {
+        N->S->Taken = 1;
+        return;
+    }
+    if (N->Op == N_LOAD && N->A->Op == N_ADDR && IsVariable (N->A->S)) {
+        if (N->Vol) {
+            N->A->S->Taken = 1;
+        } else {
+            FindAccess (N->A->S, N->A->V, N->Size)->Votes += Parent == 1 ? 1 : Parent == 2 ? -1 : 0;
+        }
+        return;
+    }
+    NoteAccess (N->A, N->Op == N_EXT ? (N->Uns ? 1 : 2) : 0);
+    NoteAccess (N->B, 0);
+}
+
+static const Access* Whole (const Access* A)
+/* The access that A is a part of */
+{
+    int I;
+    for (I = 0; A->Part && I < AccCount; ++I) {
+        if (Acc[I].S == A->S && !Acc[I].Part && Acc[I].V <= A->V && A->V + A->Size <= Acc[I].V + Acc[I].Size) {
+            return &Acc[I];
+        }
+    }
+    return A;
+}
+
+static Node* UseRegs (Node* N)
+{
+    if (N == 0) {
+        return N;
+    }
+    if (N->Op == N_LOAD && N->A->Op == N_ADDR && IsVariable (N->A->S) && !N->A->S->Taken) {
+        const Access* A = Whole (FindAccess (N->A->S, N->A->V, N->Size));
+        Node* R = N8_Reg (F, A->R);
+        if (A->V != N->A->V) {
+            R = N8_Node (N_SHR, R->Size, R, N8_Const (8 * (N->A->V - A->V), 2));
+        }
+        return N8_Lo (R, N->Size);
+    }
+    N->A = UseRegs (N->A);
+    N->B = UseRegs (N->B);
+    return N;
+}
+
+static Node* UseMemory (Node* N, int Set)
+/* The registers of static variables that cannot be registers become memory again */
+{
+    if (N == 0) {
+        return N;
+    }
+    if (N->Op == N_ADDR && N->S->Own) {
+        N->S->Own = Set;
+        return N;
+    }
+    if (N->Op == N_VREG && F->V[N->R].Static == 2) {
+        const Access* A = &Acc[F->V[N->R].TMin];
+        return N8_Ext (N8_Node (N_LOAD, A->Size, N8_Addr (A->S, A->V), 0), F->V[N->R].Size, F->V[N->R].Uns);
+    }
+    N->A = UseMemory (N->A, Set);
+    N->B = UseMemory (N->B, Set);
+    return N;
+}
+
+static void AllUseMemory (int Set)
+{
+    int I, J;
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        S->A = UseMemory (S->A, Set);
+        S->B = UseMemory (S->B, Set);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            S->Arg[J] = UseMemory (S->Arg[J], Set);
+        }
+        if (S->Op == S_ASSIGN && F->V[S->R].Static == 2) {
+            const Access* A = &Acc[F->V[S->R].TMin];
+            S->Op = S_STORE;
+            S->Size = A->Size;
+            S->B = N8_Lo (S->A, A->Size);
+            S->A = N8_Addr (A->S, A->V);
+            S->R = -1;
+        }
+    }
+}
+
+static void Promote (void)
+/* Automatic variables that are only read and written directly become registers, also single members of a struct. Static variables
+** of the function too, if it always writes them before it reads them.
+*/
+{
+    int I, J;
+    int Statics = 0;
+    AccCount = 0;
+    if (F->Rec == REC_NO) {
+        AllUseMemory (2);
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        if (S->Op == S_STORE && S->A->Op == N_ADDR && IsVariable (S->A->S)) {
+            if (S->Vol) {
+                S->A->S->Taken = 1;
+            } else {
+                FindAccess (S->A->S, S->A->V, S->Size)->Stored = 1;
+            }
+        } else {
+            NoteAccess (S->A, 0);
+        }
+        NoteAccess (S->B, 0);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            NoteAccess (S->Arg[J], 0);
+        }
+    }
+    J = AccCount;
+    for (I = 0; I < J; ++I) {
+        if (Acc[I].S->Param && (Acc[I].S->Size == 2 || Acc[I].S->Size == 4)) {
+            FindAccess (Acc[I].S, 0, Acc[I].S->Size);   /* (all of it comes from the caller) */
+        }
+    }
+    for (I = 0; I < AccCount; ++I) {
+        Access* A = &Acc[I];
+        for (J = 0; J < AccCount; ++J) {                /* parts of each other */
+            const Access* B = &Acc[J];
+            if (I != J && A->S == B->S && A->V < B->V + B->Size && B->V < A->V + A->Size) {
+                if (B->V <= A->V && A->V + A->Size <= B->V + B->Size && !A->Stored) {
+                    A->Part = 1;                        /* (reads a part of a longer one) */
+                } else if (!(A->V <= B->V && B->V + B->Size <= A->V + A->Size && !B->Stored)) {
+                    A->S->Taken = 1;
+                }
+            }
+        }
+        if (F->Variadic && A->S->Param) {
+            A->S->Taken = 1;
+        }
+    }
+    for (I = 0; I < AccCount; ++I) {
+        Access* A = &Acc[I];
+        if (!A->S->Taken && !A->Part) {
+            A->R = N8_NewReg (F, A->Size == 4 ? 4 : 2);
+            if (A->Size == 1) {
+                F->V[A->R].Narrow = 1;
+                F->V[A->R].Uns = A->S->Param ? A->S->Uns : A->Votes >= 0;
+            }
+            if (A->S->Param) {
+                F->V[A->R].Param = 1 + A->S->Off + A->V;
+                F->V[A->R].Home = A->S;
+            }
+            if (A->S->Own) {
+                F->V[A->R].Static = 1;
+                F->V[A->R].TMin = I;
+                Statics = 1;
+            }
+        }
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        if (S->Op == S_STORE && S->A->Op == N_ADDR && IsVariable (S->A->S) && !S->A->S->Taken) {
+            const Access* A = FindAccess (S->A->S, S->A->V, S->Size);
+            S->Op = S_ASSIGN;
+            S->R = A->R;
+            S->A = UseRegs (S->B);
+            S->B = 0;
+            if (A->Size == 1) {
+                S->A = N8_Ext (S->A, 2, F->V[A->R].Uns);
+            }
+            continue;
+        }
+        S->A = UseRegs (S->A);
+        S->B = UseRegs (S->B);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            S->Arg[J] = UseRegs (S->Arg[J]);
+        }
+    }
+    if (Statics) {
+        /* those whose value may come from the call before */
+        N8_Liveness (F);
+        for (I = 0; I < AccCount; ++I) {
+            if (!Acc[I].S->Taken && !Acc[I].Part && Acc[I].S->Own && BIT_GET (N8_Blocks[0].In, Acc[I].R)) {
+                F->V[Acc[I].R].Static = 2;
+            }
+        }
+    }
+    AllUseMemory (1);
+}
+
+/*****************************************************************************/
+/*                                 values                                    */
+/*****************************************************************************/
+
+Node* N8_Replace (Node* N, int R, Node* By)
+{
+    Node* A;
+    Node* B;
+    if (N == 0) {
+        return N;
+    }
+    if (N->Op == N_VREG) {
+        return N->R == R ? By : N;
+    }
+    A = N8_Replace (N->A, R, By);
+    B = N8_Replace (N->B, R, By);
+    if (A != N->A || B != N->B) {
+        Node* M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        return M;
+    }
+    return N;
+}
+
+static void StReplace (Stmt* S, int R, Node* By)
+{
+    int J;
+    S->A = N8_Replace (S->A, R, By);
+    S->B = N8_Replace (S->B, R, By);
+    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+        S->Arg[J] = N8_Replace (S->Arg[J], R, By);
+    }
+}
+
+static int DeadAfter (const Block* K, int At, int R)
+/* Is the value of the register not used after the statement? */
+{
+    int I;
+    if (F->St[At]->R == R) {
+        return 1;
+    }
+    for (I = At + 1; I < K->End; ++I) {
+        if (N8_StUses (F->St[I], R)) {
+            return 0;
+        }
+        if (F->St[I]->R == R) {
+            return 1;
+        }
+    }
+    return !BIT_GET (K->Out, R);
+}
+
+static int StVolatileLoads (const Stmt* S)
+{
+    int J, N = N8_HasLoad (S->A, 1) + N8_HasLoad (S->B, 1);
+    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+        N += N8_HasLoad (S->Arg[J], 1);
+    }
+    return N;
+}
+
+static int Depth (const Node* N)
+{
+    int A, B;
+    if (N == 0) {
+        return 0;
+    }
+    A = Depth (N->A);
+    B = Depth (N->B);
+    return 1 + (A > B ? A : B);
+}
+
+static int IsCheapLoad (const Node* N)
+/* A static variable (also a char, extended): a second LDX of it costs no more than a register */
+{
+    if (N->Op == N_EXT && N->Uns && N->Size == 2) {
+        N = N->A;
+    }
+    return N->Op == N_LOAD && !N->Vol && N->Size <= 2 && N->A->Op == N_ADDR && !N->A->S->Frame;
+}
+
+static int AllUsesReachable (const Block* K, int At)
+/* Can the value of the assignment replace the register everywhere? How many uses, 0: no */
+{
+    const Stmt* S = F->St[At];
+    int J, N = 0;
+    for (J = At + 1; J < K->End; ++J) {
+        const Stmt* U = F->St[J];
+        N += N8_StUses (U, S->R);
+        if (U->R == S->R) {
+            return N;
+        }
+        if (N8_Changes (U, S->A)) {
+            for (++J; J < K->End; ++J) {
+                if (N8_StUses (F->St[J], S->R)) {
+                    return 0;
+                }
+                if (F->St[J]->R == S->R) {
+                    return N;
+                }
+            }
+            break;
+        }
+    }
+    return BIT_GET (K->Out, S->R) ? 0 : N;
+}
+
+static int Addresses (void)
+/* r = index + variable; *(r + 2) ... : the index is enough in the register, the CPU adds the variable's address. For all uses */
+{
+    int I, J, Change = 0;
+    int* Defs = xmalloc ((F->VCount + 1) * sizeof (int));
+    memset (Defs, 0, (F->VCount + 1) * sizeof (int));
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->R >= 0) {
+            ++Defs[F->St[I]->R];
+        }
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        if (S->Op == S_ASSIGN && Defs[S->R] == 1 && !F->V[S->R].Param && !F->V[S->R].Phi && S->A->Op == N_ADD && S->A->B->Op == N_ADDR &&
+            !S->A->B->S->Frame && NonNeg (S->A->A)) {
+            int R = N8_NewReg (F, 2);
+            Node* By = N8_Node (N_ADD, 2, N8_Reg (F, R), S->A->B);
+            N8_Range (S->A->A, &F->V[R].Min, &F->V[R].Max);
+            for (J = 0; J < F->StCount; ++J) {
+                if (N8_StUses (F->St[J], S->R)) {
+                    StReplace (F->St[J], S->R, By);
+                }
+            }
+            S->R = R;
+            S->A = S->A->A;
+            Change = 1;
+            break;                      /* (Defs) */
+        }
+    }
+    xfree (Defs);
+    return Change;
+}
+
+static int Forward (void)
+/* A value used once goes to its place of use; copies and constants replace the register that holds them */
+{
+    int B, I, J, Change = 0;
+    int* Defs = xmalloc ((F->VCount + 1) * sizeof (int));
+    int* DefAt = xmalloc ((F->VCount + 1) * sizeof (int));
+    memset (Defs, 0, (F->VCount + 1) * sizeof (int));
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->R >= 0) {
+            ++Defs[F->St[I]->R];
+            DefAt[F->St[I]->R] = I;
+        }
+    }
+    for (I = 0; I < F->VCount; ++I) {
+        const Stmt* S;
+        if (Defs[I] != 1 || F->V[I].Param) {
+            continue;
+        }
+        S = F->St[DefAt[I]];
+        if (S->Op == S_ASSIGN && (S->A->Op == N_CONST || S->A->Op == N_ADDR)) {
+            for (J = 0; J < F->StCount; ++J) {
+                if (N8_StUses (F->St[J], I)) {
+                    StReplace (F->St[J], I, S->A);
+                    Change = 1;
+                }
+            }
+        }
+    }
+    N8_Liveness (F);
+    for (B = 0; B < N8_BlockCount; ++B) {
+        const Block* K = &N8_Blocks[B];
+        for (I = K->First; I < K->End; ++I) {
+            Stmt* S = F->St[I];
+            int R = S->R;
+            int Leaf;
+            if (S->Op != S_ASSIGN) {
+                continue;
+            }
+            if (S->A->Op == N_VREG && S->A->R == R) {
+                S->Op = S_NOP;
+                S->R = -1;
+                S->A = 0;
+                Change = 1;
+                continue;
+            }
+            Leaf = S->A->Op == N_CONST || S->A->Op == N_ADDR || S->A->Op == N_VREG;
+            if (!Leaf && IsCheapLoad (S->A)) {
+                int Uses = AllUsesReachable (K, I);
+                Leaf = Uses > 0 && Uses <= 3;
+            }
+            for (J = I + 1; J < K->End; ++J) {
+                Stmt* U = F->St[J];
+                int N = N8_StUses (U, R);
+                if (N) {
+                    if (Leaf) {
+                        StReplace (U, R, S->A);
+                        Change = 1;
+                    } else {
+                        if (N == 1 && DeadAfter (K, J, R) && Depth (S->A) < 40 &&
+                            (!N8_HasLoad (S->A, 1) || (J == I + 1 && !StVolatileLoads (U)))) {
+                            StReplace (U, R, S->A);
+                            S->Op = S_NOP;
+                            S->R = -1;
+                            S->A = 0;
+                            Change = 1;
+                        }
+                        break;
+                    }
+                }
+                if (U->R == R || N8_Changes (U, S->A)) {
+                    break;
+                }
+            }
+        }
+    }
+    xfree (Defs);
+    xfree (DefAt);
+    return Change;
+}
+
+static int RemoveDead (void)
+/* Assignments to registers that are not used any more */
+{
+    int B, I, Change = 0;
+    N8_Liveness (F);
+    for (B = 0; B < N8_BlockCount; ++B) {
+        const Block* K = &N8_Blocks[B];
+        int W = (F->VCount + 31) / 32 + 1;
+        unsigned* Live = xmalloc (W * 4);
+        memcpy (Live, K->Out, W * 4);
+        for (I = K->End - 1; I >= K->First; --I) {
+            Stmt* S = F->St[I];
+            if (S->R >= 0 && !BIT_GET (Live, S->R)) {
+                if (S->Op == S_ASSIGN && !N8_HasLoad (S->A, 1)) {
+                    S->Op = S_NOP;
+                    S->R = -1;
+                    S->A = 0;
+                    Change = 1;
+                    continue;
+                }
+                if (S->Op == S_CALL) {
+                    S->R = -1;
+                    S->Size = 0;
+                    Change = 1;
+                }
+            }
+            if (S->R >= 0) {
+                BIT_CLR (Live, S->R);
+            }
+            N8_StNoteUses (S, Live, 0);
+        }
+        xfree (Live);
+    }
+    Compact ();
+    return Change;
+}
+
+static int Rotate (void)
+/* A loop whose condition is at its beginning: move the condition to its end, one jump less on each way through it */
+{
+    int I, J, H, B, E;
+    FindLabels ();
+    for (J = 0; J < F->StCount; ++J) {
+        Stmt** New;
+        Stmt* S = F->St[J];
+        Stmt* X;
+        int N = 0, Body;
+        if (S->Op != S_JUMP) {
+            continue;
+        }
+        H = LabelAt[S->L & 0xFFFF];
+        if (H > J) {
+            continue;
+        }
+        for (B = H + 1; B < J && F->St[B]->Op != S_BRANCH && F->St[B]->Op != S_LABEL && !IsEnd (F->St[B]); ++B) {
+        }
+        if (B >= J || F->St[B]->Op != S_BRANCH || B - H > 8) {
+            continue;
+        }
+        New = xmalloc ((F->StCount + 4) * sizeof (Stmt*));
+        Body = N8_NewLabel ();
+        E = F->St[B]->L;
+        for (I = 0; I < H; ++I) {
+            New[N++] = F->St[I];
+        }
+        X = N8_NewStmt (S_JUMP);
+        X->L = S->L;
+        New[N++] = X;                                   /* (CleanJumps deletes it if nothing comes here) */
+        X = N8_NewStmt (S_LABEL);
+        X->L = Body;
+        New[N++] = X;
+        for (I = B + 1; I < J; ++I) {
+            New[N++] = F->St[I];
+        }
+        for (I = H; I <= B; ++I) {
+            New[N++] = F->St[I];
+        }
+        F->St[B]->L = Body;
+        F->St[B]->Sense = !F->St[B]->Sense;
+        S->L = E;
+        for (I = J; I < F->StCount; ++I) {
+            New[N++] = F->St[I];
+        }
+        xfree (F->St);
+        F->St = New;
+        F->StMax = F->StCount + 4;
+        F->StCount = N;
+        return 1;
+    }
+    return 0;
+}
+
+/* -- values of registers that are worked out again and again: i * 12 of things[i].x -- */
+
+static int OnlyReg (const Node* N)
+/* The register whose value alone the tree is made of; -1: others, or loads */
+{
+    int A, B;
+    switch (N->Op) {
+        case N_VREG:
+            return N->R;
+        case N_EXT: case N_LO:
+            return OnlyReg (N->A);
+        case N_ADD: case N_SUB: case N_SHL: case N_MUL: case N_AND:
+            A = OnlyReg (N->A);
+            if (N->B->Op == N_CONST) {
+                return A;
+            }
+            B = OnlyReg (N->B);
+            return A == B ? A : -1;
+        default:
+            return -1;
+    }
+}
+
+static int Costs (const Node* N)
+/* About how many bytes to work it out in A? */
+{
+    switch (N->Op) {
+        case N_EXT:
+            return Costs (N->A) + 3;
+        case N_ADD: case N_AND: case N_SUB:
+            return Costs (N->A) + 3 + (N->Op != N_AND);
+        case N_SHL:
+            return Costs (N->A) + (N->B->V < 5 ? (int) N->B->V : 5);
+        case N_MUL:
+            return Costs (N->A) + (N->Size == 2 ? 10 : 20);
+        case N_LO:
+            return Costs (N->A);
+        default:
+            return 0;
+    }
+}
+
+static Node* Often[200];                /* the values, */
+static int OftenUses[200];              /* in how many blocks each */
+static int OftenBlock[200];
+static int OftenCount;
+
+static void NoteOften (Node* N, int Block)
+{
+    int I;
+    if (N == 0) {
+        return;
+    }
+    if ((N->Op == N_SHL || N->Op == N_MUL) && N->Size == 2 && N->B->Op == N_CONST && Costs (N) > 1 && OnlyReg (N) >= 0) {
+        for (I = 0; I < OftenCount && !N8_SameTree (Often[I], N); ++I) {
+        }
+        if (I < 200) {
+            if (I == OftenCount) {
+                Often[I] = N;
+                OftenUses[I] = 0;
+                OftenBlock[I] = -1;
+                ++OftenCount;
+            }
+            if (OftenBlock[I] != Block) {
+                OftenBlock[I] = Block;
+                ++OftenUses[I];
+            }
+        }
+        return;
+    }
+    NoteOften (N->A, Block);
+    NoteOften (N->B, Block);
+}
+
+static Node* UseInstead (Node* N, const Node* What, Node* By)
+{
+    Node* A;
+    Node* B;
+    if (N == 0) {
+        return N;
+    }
+    if (N8_SameTree (N, What)) {
+        return By;
+    }
+    A = UseInstead (N->A, What, By);
+    B = UseInstead (N->B, What, By);
+    if (A != N->A || B != N->B) {
+        Node* M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        return M;
+    }
+    return N;
+}
+
+static int KeepOften (void)
+/* The best of them gets a register that always follows the one it is made of. (N8_Liveness was just called) */
+{
+    int B, I, J, Best = -1, Gain = 5, R, V;
+    OftenCount = 0;
+    for (B = 0; B < N8_BlockCount; ++B) {
+        for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
+            const Stmt* S = F->St[I];
+            NoteOften (S->A, B);
+            NoteOften (S->B, B);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                NoteOften (S->Arg[J], B);
+            }
+        }
+    }
+    for (I = 0; I < OftenCount; ++I) {
+        int Defs = 0, C = Costs (Often[I]), G;
+        V = OnlyReg (Often[I]);
+        if (F->V[V].Param || F->V[V].Static || F->V[V].Entry || BIT_GET (N8_Blocks[0].In, V)) {
+            continue;
+        }
+        for (J = 0; J < F->StCount; ++J) {
+            Defs += F->St[J]->R == V;
+        }
+        G = OftenUses[I] * C - Defs * (C + 3);
+        if (G > Gain) {
+            Gain = G;
+            Best = I;
+        }
+    }
+    if (Best < 0) {
+        return 0;
+    }
+    V = OnlyReg (Often[Best]);
+    R = N8_NewReg (F, 2);
+    N8_Range (Often[Best], &F->V[R].Min, &F->V[R].Max);
+    {
+        Stmt** New = xmalloc ((2 * F->StCount + 1) * sizeof (Stmt*));
+        Node* By = N8_Reg (F, R);
+        int N = 0;
+        for (I = 0; I < F->StCount; ++I) {
+            Stmt* S = F->St[I];
+            S->A = UseInstead (S->A, Often[Best], By);
+            S->B = UseInstead (S->B, Often[Best], By);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                S->Arg[J] = UseInstead (S->Arg[J], Often[Best], By);
+            }
+            New[N++] = S;
+            if (S->R == V) {
+                Stmt* T = N8_NewStmt (S_ASSIGN);
+                T->R = R;
+                T->A = Often[Best];
+                New[N++] = T;
+            }
+        }
+        F->StMax = 2 * F->StCount + 1;
+        F->StCount = N;
+        xfree (F->St);
+        F->St = New;
+    }
+    return 1;
+}
+
+void N8_Optimize (Fn* Func)
+{
+    int I, Change;
+    F = Func;
+    for (I = 0; I < F->VCount; ++I) {
+        Full (F->V[I].Size, &F->V[I].Min, &F->V[I].Max);
+    }
+    SimplifyAll ();
+    CleanJumps ();
+    Promote ();
+    for (I = 0; I < 12; ++I) {
+        SimplifyWithRanges ();
+        Change = CleanJumps ();
+        while (Addresses ()) {
+            Change = 1;
+        }
+        Change |= Forward ();
+        Change |= RemoveDead ();
+        Change |= Thread ();
+        Change |= CleanJumps ();
+        if (!Change) {
+            break;
+        }
+    }
+    N8_Liveness (F);
+    for (I = 0; I < 10 && KeepOften (); ++I) {
+        N8_Liveness (F);
+    }
+    for (I = 0; I < 200 && Rotate (); ++I) {
+    }
+    SimplifyWithRanges ();
+    CleanJumps ();
+    Forward ();
+    RemoveDead ();
+    CleanJumps ();
+    SimplifyWithRanges ();
+    CleanJumps ();
+}
+
+/*****************************************************************************/
+/*                                debug output                               */
+/*****************************************************************************/
+
+static void DumpNode (const Node* N, FILE* Out)
+{
+    static const char* const Names[] = {
+        "const", "addr", "v", "load", "ext", "lo", "+", "-", "&", "|", "^", "<<", ">>", ">>s", "*", "/", "/u", "%", "%u", "neg", "~",
+        "==", "!=", "<", ">=", ">", "<=", "<u", ">=u", ">u", "<=u"
+    };
+    switch (N->Op) {
+        case N_CONST:   fprintf (Out, "%ld", N->V); break;
+        case N_ADDR:    fprintf (Out, "&%s%d+%ld", N->S->Name, N->S->Off, N->V); break;
+        case N_VREG:    fprintf (Out, "v%d", N->R); break;
+        default:
+            fprintf (Out, "(%s%s%d ", Names[N->Op], N->Op == N_EXT ? (N->Uns ? "u" : "s") : N->Vol ? "!" : "", N->Size);
+            DumpNode (N->A, Out);
+            if (N->B) {
+                fprintf (Out, " ");
+                DumpNode (N->B, Out);
+            }
+            fprintf (Out, ")");
+    }
+}
+
+void N8_Dump (const Fn* Fu, FILE* Out)
+{
+    static const char* const Names[] = {
+        "nop", "label", "assign", "store", "call", "jump", "branch", "switch", "ret", "copy", "asm"
+    };
+    int I, J;
+    fprintf (Out, "=== %s\n", Fu->Name);
+    for (I = 0; I < Fu->StCount; ++I) {
+        const Stmt* S = Fu->St[I];
+        fprintf (Out, "%4d %s", I, Names[S->Op]);
+        if (S->Op == S_STORE)  fprintf (Out, "%d%s", S->Size, S->Vol ? "!" : "");
+        if (S->Op == S_BRANCH) fprintf (Out, " %s", S->Sense ? "if" : "ifnot");
+        if (S->S)              fprintf (Out, " %s", S->S->Name);
+        if (S->R >= 0)         fprintf (Out, " v%d =", S->R);
+        if (S->A) { fprintf (Out, " "); DumpNode (S->A, Out); }
+        if (S->B) { fprintf (Out, " , "); DumpNode (S->B, Out); }
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) { fprintf (Out, " , "); DumpNode (S->Arg[J], Out); }
+        if (S->Op == S_LABEL || S->Op == S_JUMP || S->Op == S_BRANCH || S->Op == S_SWITCH) fprintf (Out, " L%04X", S->L);
+        for (J = 0; S->Op == S_SWITCH && J < S->Count; ++J) fprintf (Out, " %ld:L%04X", S->CaseV[J], S->CaseL[J]);
+        fprintf (Out, "\n");
+    }
+}

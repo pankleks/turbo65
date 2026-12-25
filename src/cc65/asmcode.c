@@ -39,6 +39,7 @@
 /* cc65 */
 #include "asmcode.h"
 #include "codeseg.h"
+#include "n816.h"
 #include "dataseg.h"
 #include "segments.h"
 #include "stackptr.h"
@@ -55,7 +56,7 @@
 void GetCodePos (CodeMark* M)
 /* Get a marker pointing to the current output position */
 {
-    M->Pos = CS_GetEntryCount (CS->Code);
+    M->Pos = N8 ? N8_Pos () : CS_GetEntryCount (CS->Code);
     M->SP  = StackPtr;
 }
 
@@ -69,6 +70,12 @@ void RemoveCodeRange (const CodeMark* Start, const CodeMark* End)
         return;
     }
 
+    if (N8) {
+        /* (after an error only: the range is the end of the code) */
+        N8_Truncate (Start->Pos);
+        return;
+    }
+
     /* Delete the range */
     CS_DelCodeRange (CS->Code, Start->Pos, End->Pos-1);
 }
@@ -78,7 +85,11 @@ void RemoveCodeRange (const CodeMark* Start, const CodeMark* End)
 void RemoveCode (const CodeMark* M)
 /* Remove all code after the given code marker */
 {
-    CS_DelCodeAfter (CS->Code, M->Pos);
+    if (N8) {
+        N8_Truncate (M->Pos);
+    } else {
+        CS_DelCodeAfter (CS->Code, M->Pos);
+    }
     StackPtr = M->SP;
 }
 
@@ -89,6 +100,10 @@ void MoveCode (const CodeMark* Start, const CodeMark* End, const CodeMark* Targe
 ** (before) Target. The code marks aren't updated.
 */
 {
+    if (N8) {
+        N8_Move (Start->Pos, End->Pos - Start->Pos, Target->Pos);
+        return;
+    }
     CS_MoveEntries (CS->Code, Start->Pos, End->Pos - Start->Pos, Target->Pos);
 }
 

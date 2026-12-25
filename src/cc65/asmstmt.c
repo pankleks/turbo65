@@ -52,6 +52,7 @@
 #include "stackptr.h"
 #include "symtab.h"
 #include "asmstmt.h"
+#include "n816.h"
 
 
 
@@ -265,6 +266,10 @@ static void ParseLVarArg (StrBuf* T, unsigned Arg)
         return;
     }
 
+    if (N8) {
+        Error ("%%o in __asm__ is not supported with --cpu 65816");
+    }
+
     /* Calculate the current offset from SP */
     Offs = Sym->V.Offs - StackPtr;
 
@@ -379,7 +384,12 @@ static void ParseAsm (void)
             switch (C) {
                 case '%':   SB_AppendChar (&T, '%');    break;
                 case 'b':   ParseByteArg (&T, Arg);     break;
-                case 'g':   ParseLabelArg (&T, Arg);    break;
+                case 'g':
+                    if (N8) {
+                        Error ("%%g in __asm__ is not supported with --cpu 65816");
+                    }
+                    ParseLabelArg (&T, Arg);
+                    break;
                 case 'l':   ParseLongArg (&T, Arg);     break;
                 case 'o':   ParseLVarArg (&T, Arg);     break;
                 case 's':   ParseStrArg (&T, Arg);      break;

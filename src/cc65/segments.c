@@ -53,6 +53,7 @@
 #include "error.h"
 #include "textseg.h"
 #include "segments.h"
+#include "n816.h"
 
 
 
@@ -247,6 +248,9 @@ static SegContext* NewSegContext (SymEntry* Func)
     S->CurDSeg = SEG_DATA;
     S->NextLabel     = 0;
     S->NextDataLabel = 0;
+    if (N8) {
+        N8_NewSegments (S, Func);
+    }
 
     /* Return the new struct */
     return S;
@@ -335,6 +339,7 @@ void AddCodeLine (const char* Format, ...)
     va_list ap;
     va_start (ap, Format);
     CHECK (CS != 0);
+    CHECK (!N8);                        /* 65816: all code comes from n816*.c */
     CS_AddVLine (CS->Code, CurTok.LI, Format, ap);
     va_end (ap);
 }
@@ -344,7 +349,7 @@ void AddCodeLine (const char* Format, ...)
 void AddCode (opc_t OPC, am_t AM, const char* Arg, struct CodeLabel* JumpTo)
 /* Add a code entry to the current code segment */
 {
-    CHECK (CS != 0);
+    CHECK (CS != 0 && !N8);
     CS_AddEntry (CS->Code, NewCodeEntry (OPC, AM, Arg, JumpTo, CurTok.LI));
 }
 
@@ -365,7 +370,7 @@ void AddDataLine (const char* Format, ...)
 int HaveGlobalCode (void)
 /* Return true if the global code segment contains entries (which is an error) */
 {
-    return (CS_GetEntryCount (GS->Code) > 0);
+    return (N8 ? N8_Count (GS) : (int) CS_GetEntryCount (GS->Code)) > 0;
 }
 
 
@@ -373,6 +378,10 @@ int HaveGlobalCode (void)
 void RemoveGlobalCode (void)
 /* Remove all code from the global code segment. Used for error recovery. */
 {
+    if (N8) {
+        N8_Clear (GS);
+        return;
+    }
     CS_DelEntries (GS->Code, 0, CS_GetEntryCount (GS->Code));
 }
 
@@ -388,7 +397,11 @@ void OutputSegments (const SegContext* S)
     TS_Output (S->Text);
 
     /* Output the code segment */
-    CS_Output (S->Code);
+    if (N8) {
+        N8_Output (S);
+    } else {
+        CS_Output (S->Code);
+    }
 
     /* Output the three data segments */
     DS_Output (S->Data);

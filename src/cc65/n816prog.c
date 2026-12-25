@@ -1,0 +1,896 @@
+/* n816prog.c - 65816 code generator, part 6: the functions of the file, and what is known of the whole program. See n816.h
+**
+** cc65 --program-info-out writes for every C file what its functions do; sdk/cc.sh puts all of it into one file, adds what the
+** assembly files refer to, and compiles again with --program-info. Lines of that file:
+**
+**   F file name flags ret sizes zp ram    a function of a C file. flags: s static, v variadic, m main, - none; ret: bytes; sizes of
+**                                         the arguments, e.g. 2,1u,4 (or -); zp, ram: bytes it wants for variables and for arrays
+**   C name sizes                          it calls that function with such arguments (F, C, I: of the last F)
+**   I                                     it calls through a pointer
+**   T name                                the function's address is used in this C file
+**   V name m x, W name m x                one vote for the sizes of the registers at its entry, at its return
+**   H name (or *)                         it is given to on_tick: runs in the interrupt
+**   A file                                an assembly file. After it: D name  defines, R name  refers to, I  jumps through a pointer,
+**                                         H  is a part of the interrupt. D name_16: a second entry of the function "name", called
+**                                         in native mode with 16 bits: the last argument in A, the others on the C stack, the
+**                                         result in A (4 bytes: A and X). Such a function calls no C
+**                                         functions unless there is also a D name_16via
+**
+** From it every compiler run works out the same: which functions can be active at the same time. The others may share memory, so
+** variables and arguments have fixed places in two areas, zframe in the zero page and aframe. A function's part of them lies
+** behind those of all the functions that it calls. Functions that may be entered again before they return (recursion, processes)
+** keep what must survive on the C stack; what may run in the interrupt and outside of it uses only the C stack.
+*/
+
+#include <stdlib.h>
+#include <string.h>
+
+/* common */
+#include "check.h"
+#include "xmalloc.h"
+
+/* cc65 */
+#include "asmlabel.h"
+#include "codeseg.h"
+#include "error.h"
+#include "n816.h"
+#include "output.h"
+#include "segments.h"
+#include "symentry.h"
+
+const char* N8_ProgIn = 0;
+const char* N8_ProgOut = 0;
+const char* N8_FileName = "";
+int         N8_ZPSize = 80;
+int         N8_DumpTrees = 0;
+
+/*****************************************************************************/
+/*                                the program                                */
+/*****************************************************************************/
+
+typedef struct {
+    char*           Name;               /* 0: an assembly file */
+    char*           File;
+    int             Static, Variadic, Main, Ret;
+    char*           Sizes;
+    int             ZNeed, ANeed;
+    int*            Calls;              /* numbers of functions */
+    int             CallCount;
+    char**          CallName;
+    int             Indirect;           /* calls through a pointer */
+    int             Taken, Asm, Irq;    /* its address is used; assembly code calls it; the interrupt does */
+    int             Mismatch;           /* called with other arguments */
+    int             InMain, InIrq;      /* what can lead to it */
+    int             Group;              /* of functions that call each other */
+    int             Cyclic;
+    int             Low, Mark;          /* (search) */
+    int             ZBase, ZSize, ABase, ASize, PSize;
+    int             ZEnd, AEnd;         /* of all functions of the group */
+    int             Votes[4][3];        /* the sizes that would be good: for EM, EX, RM, RX of Fn */
+} PFn;
+
+static PFn* P;
+static int PCount, PMax;
+static int Loaded = 0;
+static int Asking = 0;                  /* the information is read and written: the second of three times */
+static int ZTotal, ATotal;              /* bytes of zframe and aframe */
+
+typedef struct { char* Name; int N; } Define;
+static Define* Defs;
+static int DefCount;
+
+static int NewPFn (void)
+{
+    if (PCount == PMax) {
+        PMax = PMax ? 2 * PMax : 256;
+        P = xrealloc (P, PMax * sizeof (PFn));
+    }
+    memset (&P[PCount], 0, sizeof (PFn));
+    P[PCount].Group = -1;
+    return PCount++;
+}
+
+static int Defined (const char* Name, const char* End)
+/* The place in Defs of the assembly function Name..End, -1: there is none */
+{
+    int I;
+    size_t L = strlen (Name);
+    for (I = 0; I < DefCount; ++I) {
+        if (strncmp (Defs[I].Name, Name, L) == 0 && strcmp (Defs[I].Name + L, End) == 0) {
+            return I;
+        }
+    }
+    return -1;
+}
+
+static int FindFn (const char* Name, const char* File)
+/* The function that this name means in this C file, -1: none that we know */
+{
+    int I;
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Name && P[I].Static && strcmp (P[I].Name, Name) == 0 && strcmp (P[I].File, File) == 0) {
+            return I;
+        }
+    }
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Name && !P[I].Static && strcmp (P[I].Name, Name) == 0) {
+            return I;
+        }
+    }
+    I = Defined (Name, "");
+    if (I >= 0 && (Defined (Name, "_16") < 0 || Defined (Name, "_16via") >= 0)) {
+        return Defs[I].N;
+    }
+    return -1;
+}
+
+static int CallsBack (const char* Name)
+/* Functions of cc65's library that call a function they are given */
+{
+    static const char* const Names[] = { "qsort", "bsearch", "exit", "atexit", 0 };
+    int I;
+    for (I = 0; Names[I]; ++I) {
+        if (strcmp (Names[I], Name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void AddCall (PFn* F, int To)
+{
+    int I;
+    for (I = 0; I < F->CallCount; ++I) {
+        if (F->Calls[I] == To) {
+            return;
+        }
+    }
+    F->Calls = xrealloc (F->Calls, (F->CallCount + 1) * sizeof (int));
+    F->Calls[F->CallCount++] = To;
+}
+
+static int* Stack;
+static int SP, Counter, Groups;
+
+static void Search (int N)
+/* Tarjan: the groups of functions that call each other, those that are called first */
+{
+    int I, K;
+    P[N].Low = P[N].Mark = ++Counter;
+    Stack[SP++] = N;
+    for (I = 0; I < P[N].CallCount; ++I) {
+        K = P[N].Calls[I];
+        if (P[K].Mark == 0) {
+            Search (K);
+            if (P[K].Low < P[N].Low) { P[N].Low = P[K].Low; }
+        } else if (P[K].Group < 0 && P[K].Mark < P[N].Low) {
+            P[N].Low = P[K].Mark;
+        }
+        if (K == N) {
+            P[N].Cyclic = 1;
+        }
+    }
+    if (P[N].Low == P[N].Mark) {
+        int Size = 0;
+        do {
+            K = Stack[--SP];
+            P[K].Group = Groups;
+            ++Size;
+        } while (K != N);
+        for (K = 0; Size > 1 && K < PCount; ++K) {
+            if (P[K].Group == Groups) {
+                P[K].Cyclic = 1;
+            }
+        }
+        ++Groups;
+    }
+}
+
+static void Reach (int N, int Irq)
+{
+    int I;
+    if (Irq ? P[N].InIrq : P[N].InMain) {
+        return;
+    }
+    if (Irq) { P[N].InIrq = 1; } else { P[N].InMain = 1; }
+    for (I = 0; I < P[N].CallCount; ++I) {
+        Reach (P[N].Calls[I], Irq);
+    }
+}
+
+static int SlotBytes (const char* Sizes, int WithLast)
+/* Bytes of the fixed places of the arguments: chars take two, the last one is in a register */
+{
+    int Sum = 0;
+    if (*Sizes == '-') {
+        return 0;
+    }
+    while (*Sizes) {
+        int S = *Sizes == '4' ? 4 : 2;
+        while (*Sizes && *Sizes != ',') {
+            ++Sizes;
+        }
+        if (*Sizes == 0 && !WithLast) {
+            break;
+        }
+        Sum += S;
+        if (*Sizes) {
+            ++Sizes;
+        }
+    }
+    return Sum;
+}
+
+static int SameSizes (const char* A, const char* B)
+{
+    for (;;) {
+        if (*A == 'u') { ++A; }
+        if (*B == 'u') { ++B; }
+        if (*A != *B) {
+            return 0;
+        }
+        if (*A == 0) {
+            return 1;
+        }
+        ++A;
+        ++B;
+    }
+}
+
+static int IsFast (const PFn* F)
+{
+    return F->Name && !F->Variadic && !F->Main && !F->Taken && !F->Asm && !F->Irq && !F->Mismatch && strchr (F->Sizes, 'x') == 0;
+}
+
+static int HasSlots (const PFn* F)
+{
+    return IsFast (F) && !F->Cyclic && !(F->InMain && F->InIrq);
+}
+
+static int SizeFor (const PFn* F, int What)
+/* EM, EX, RM, RX */
+{
+    if (Asking) {
+        return 0;                       /* the votes are being collected */
+    }
+    if (What == 1 && strlen (F->Sizes) > 0 && F->Sizes[strlen (F->Sizes) - 1] == '4') {
+        return 2;
+    }
+    if (What == 3 && F->Ret == 4) {
+        return 2;
+    }
+    return F->Votes[What][1] > F->Votes[What][2] ? 1 : 2;
+}
+
+static void Frames (int Irq, int ZStart, int AStart, int* ZEnd, int* AEnd)
+/* The places of all functions of one kind; the groups are numbered from the called ones up */
+{
+    int G, I, J;
+    for (G = 0; G < Groups; ++G) {
+        int Z = ZStart, A = AStart, ZTop, ATop;
+        for (I = 0; I < PCount; ++I) {
+            for (J = 0; P[I].Group == G && J < P[I].CallCount; ++J) {
+                const PFn* K = &P[P[I].Calls[J]];
+                if (K->Group != G) {
+                    if (K->ZEnd > Z) { Z = K->ZEnd; }
+                    if (K->AEnd > A) { A = K->AEnd; }
+                }
+            }
+        }
+        ZTop = Z;
+        ATop = A;
+        for (I = 0; I < PCount; ++I) {
+            PFn* F = &P[I];
+            if (F->Group != G || (F->InIrq && !F->InMain) != Irq) {
+                continue;
+            }
+            F->ZBase = Z;
+            F->ABase = A;
+            if (F->Name && !(F->InMain && F->InIrq)) {
+                int Free = Z < N8_ZPSize ? N8_ZPSize - Z : 0;
+                F->PSize = HasSlots (F) ? SlotBytes (F->Sizes, 0) : 0;
+                F->ZSize = F->ZNeed <= Free ? F->ZNeed : F->PSize <= Free ? Free & ~1 : 0;
+                F->ASize = F->ANeed + F->ZNeed - F->ZSize;
+            }
+            if (F->ZBase + F->ZSize > ZTop) { ZTop = F->ZBase + F->ZSize; }
+            if (F->ABase + F->ASize > ATop) { ATop = F->ABase + F->ASize; }
+        }
+        for (I = 0; I < PCount; ++I) {
+            if (P[I].Group == G) {              /* (who calls one of them calls them all) */
+                P[I].ZEnd = ZTop;
+                P[I].AEnd = ATop;
+            }
+        }
+        if (ZTop > *ZEnd) { *ZEnd = ZTop; }
+        if (ATop > *AEnd) { *AEnd = ATop; }
+    }
+}
+
+static char* Word (char** Line)
+{
+    char* S = *Line;
+    char* W;
+    while (*S == ' ' || *S == '\n' || *S == '\r') {
+        ++S;
+    }
+    W = S;
+    while (*S && *S != ' ' && *S != '\n' && *S != '\r') {
+        ++S;
+    }
+    if (*S) {
+        *S++ = 0;
+    }
+    *Line = S;
+    return W;
+}
+
+typedef struct { char Kind; char* File; char* Name; char* Sizes; int N, X; } Ref;
+
+static void Load (void)
+{
+    static char Buf[2000];
+    FILE* In;
+    Ref* R = 0;
+    int RCount = 0, RMax = 0, I, J, Cur = -1, AllIrq = 0;
+    if (Loaded || N8_ProgIn == 0) {
+        return;
+    }
+    Loaded = 1;
+    In = fopen (N8_ProgIn, "r");
+    if (In == 0) {
+        Fatal ("Cannot open '%s'", N8_ProgIn);
+    }
+    while (fgets (Buf, sizeof (Buf), In)) {
+        char* L = Buf;
+        char Kind = *Word (&L);
+        PFn* F;
+        switch (Kind) {
+            case 'F':
+                Cur = NewPFn ();
+                F = &P[Cur];
+                F->File = xstrdup (Word (&L));
+                F->Name = xstrdup (Word (&L));
+                {
+                    const char* Flags = Word (&L);
+                    F->Static = strchr (Flags, 's') != 0;
+                    F->Variadic = strchr (Flags, 'v') != 0;
+                    F->Main = strchr (Flags, 'm') != 0;
+                }
+                F->Ret = atoi (Word (&L));
+                F->Sizes = xstrdup (Word (&L));
+                F->ZNeed = atoi (Word (&L));
+                F->ANeed = atoi (Word (&L));
+                break;
+            case 'A':
+                Cur = NewPFn ();
+                P[Cur].File = xstrdup (Word (&L));
+                break;
+            case 'D':
+                Defs = xrealloc (Defs, (DefCount + 1) * sizeof (Define));
+                Defs[DefCount].Name = xstrdup (Word (&L));
+                Defs[DefCount++].N = Cur;
+                break;
+            case 'I':
+                CHECK (Cur >= 0);
+                P[Cur].Indirect = 1;
+                break;
+            case 'C': case 'T': case 'H': case 'R': case 'V': case 'W':
+                CHECK (Cur >= 0);
+                if (RCount == RMax) {
+                    RMax = RMax ? 2 * RMax : 1024;
+                    R = xrealloc (R, RMax * sizeof (Ref));
+                }
+                R[RCount].Kind = Kind;
+                R[RCount].N = Cur;
+                R[RCount].File = P[Cur].File;
+                R[RCount].Name = xstrdup (Word (&L));
+                R[RCount].Sizes = xstrdup (Word (&L));
+                R[RCount++].X = atoi (Word (&L));
+                break;
+            default:
+                break;
+        }
+    }
+    fclose (In);
+
+    for (I = 0; I < RCount; ++I) {
+        int To = FindFn (R[I].Name, R[I].File);
+        switch (R[I].Kind) {
+            case 'C':
+                if (To >= 0) {
+                    AddCall (&P[R[I].N], To);
+                    if (P[To].Name && !SameSizes (P[To].Sizes, R[I].Sizes)) {
+                        P[To].Mismatch = 1;
+                    }
+                } else if (CallsBack (R[I].Name)) {
+                    P[R[I].N].Indirect = 1;
+                }
+                break;
+            case 'T':
+                if (To >= 0) { P[To].Taken = 1; }
+                break;
+            case 'V': case 'W':
+                if (To >= 0) {
+                    int K = R[I].Kind == 'V' ? 0 : 2;
+                    ++P[To].Votes[K][atoi (R[I].Sizes) & 1 ? 1 : 2];
+                    ++P[To].Votes[K + 1][R[I].X & 1 ? 1 : 2];
+                }
+                break;
+            case 'H':
+                if (P[R[I].N].Name == 0) {      /* assembly code of the interrupt */
+                    P[R[I].N].Irq = 1;
+                } else if (R[I].Name[0] == '*') {
+                    AllIrq = 1;
+                } else if (To >= 0) {
+                    P[To].Irq = P[To].Taken = 1;
+                }
+                break;
+            default:                            /* R */
+                if (To >= 0 && To != R[I].N) {
+                    AddCall (&P[R[I].N], To);
+                    P[To].Asm = 1;
+                }
+                break;
+        }
+    }
+    for (I = 0; I < PCount; ++I) {
+        if (AllIrq && P[I].Taken) {
+            P[I].Irq = 1;
+        }
+        for (J = 0; P[I].Indirect && J < PCount; ++J) {
+            if (P[J].Taken) {
+                AddCall (&P[I], J);
+            }
+        }
+    }
+    Stack = xmalloc ((PCount + 1) * sizeof (int));
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Mark == 0) {
+            Search (I);
+        }
+    }
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Irq) {
+            Reach (I, 1);
+        }
+    }
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Main || (P[I].Taken && !P[I].Irq)) {
+            Reach (I, 0);
+        }
+    }
+    for (I = 0; I < PCount; ++I) {
+        if (!P[I].InIrq) {                      /* (also what no one calls) */
+            P[I].InMain = 1;
+        }
+    }
+    Frames (0, 0, 0, &ZTotal, &ATotal);
+    Frames (1, ZTotal, ATotal, &ZTotal, &ATotal);
+}
+
+static PFn* Known (const char* Name)
+/* The C function of this name (without its underscore) */
+{
+    int I;
+    Load ();
+    I = FindFn (Name, N8_FileName);
+    return I >= 0 && P[I].Name ? &P[I] : 0;
+}
+
+int N8_ProgCall (const char* Name, Callee* C)
+{
+    const PFn* F = N8_ProgIn && Name[0] == '_' ? Known (Name + 1) : 0;
+    if (N8_ProgIn && Name[0] == '_' && Defined (Name + 1, "_16") >= 0) {
+        char* Sym = xmalloc (strlen (Name) + 4);
+        sprintf (Sym, "%s_16", Name);
+        C->Sym = Sym;
+        C->Slots = 0;
+        C->PLoc = 0;
+        C->EM = C->EX = C->RM = C->RX = 2;
+        return 1;
+    }
+    if (F == 0 || !IsFast (F)) {
+        return 0;
+    }
+    C->Sym = Name;
+    C->Slots = HasSlots (F);
+    C->PLoc = F->PSize <= F->ZSize ? LOC_ZP + F->ZBase : LOC_ABS + F->ABase;
+    C->EM = SizeFor (F, 0);
+    C->EX = SizeFor (F, 1);
+    C->RM = SizeFor (F, 2);
+    C->RX = SizeFor (F, 3);
+    return 1;
+}
+
+int N8_ProgArgUns (const char* Name, int Arg)
+{
+    const PFn* F = Known (Name + 1);
+    const char* S = F->Sizes;
+    for (; Arg > 0 && *S; ++S) {
+        Arg -= *S == ',';
+    }
+    return S[0] && S[1] == 'u';
+}
+
+int N8_ProgReenters (const Fn* F, const Stmt* S)
+{
+    int I, J;
+    const PFn* Me = N8_ProgIn ? Known (F->Name) : 0;
+    if (Me == 0) {
+        return 1;
+    }
+    if (!Me->Cyclic) {
+        return 0;
+    }
+    if (S->Op == S_ASM || S->A) {
+        return 1;
+    }
+    I = FindFn (S->S->Name + 1, N8_FileName);
+    if (I < 0) {
+        return CallsBack (S->S->Name + 1);
+    }
+    if (P[I].Group == Me->Group) {
+        return 1;
+    }
+    for (J = 0; J < P[I].CallCount; ++J) {
+        if (P[P[I].Calls[J]].Group == Me->Group) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int N8_ParamSlot (const Fn* F, int Off)
+/* cc65 puts the first one highest */
+{
+    const Sym8* S;
+    int Slot = 0;
+    for (S = F->Locals; S; S = S->Next) {
+        if (S->Param && S->Off > Off) {
+            Slot += S->Size == 4 ? 4 : 2;
+        }
+    }
+    for (S = F->Locals; S; S = S->Next) {
+        if (S->Param && S->Off <= Off && Off < S->Off + S->Size) {
+            return Slot + Off - S->Off;
+        }
+    }
+    return Slot;
+}
+
+static int ParamBytes (const Fn* F)
+/* fast: bytes of the places of all parameters but the last one */
+{
+    const Sym8* S;
+    int Sum = 0;
+    for (S = F->Locals; S; S = S->Next) {
+        if (S->Param && S->Off >= F->LastSize) {
+            Sum += S->Size == 4 ? 4 : 2;
+        }
+    }
+    return Sum;
+}
+
+void N8_ProgFn (Fn* F)
+{
+    const PFn* K = N8_ProgIn ? Known (F->Name) : 0;
+    if (N8_ProgOut) {                           /* how much would it like to have? */
+        const Sym8* S;
+        F->Rec = K == 0 ? REC_NO : K->InMain && K->InIrq ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
+        F->ZSize = 0x4000;
+        F->Fast = !F->Variadic && !F->IsMain;
+        for (S = F->Locals; S; S = S->Next) {
+            if (S->Param && S->Size != 1 && S->Size != 2 && S->Size != 4) {
+                F->Fast = 0;
+            }
+        }
+        F->Slots = F->Fast;
+        if (K) {
+            F->Fast = IsFast (K);
+            F->Slots = HasSlots (K);
+        }
+        F->EM = F->EX = F->RM = F->RX = K ? 0 : 2;
+        F->PLoc = LOC_ZP;
+        F->PSize = F->Slots ? ParamBytes (F) : 0;
+        return;
+    }
+    if (K == 0) {
+        F->Rec = REC_ANYTIME;
+        return;
+    }
+    F->Rec = K->InMain && K->InIrq ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
+    F->Fast = IsFast (K);
+    F->Slots = HasSlots (K);
+    F->EM = SizeFor (K, 0);
+    F->EX = SizeFor (K, 1);
+    F->RM = SizeFor (K, 2);
+    F->RX = SizeFor (K, 3);
+    F->ZBase = K->ZBase;
+    F->ZSize = K->ZSize;
+    F->ABase = K->ABase;
+    F->ASize = K->ASize;
+    if (F->Slots) {
+        F->PSize = K->PSize;
+        F->PLoc = K->PSize <= K->ZSize ? LOC_ZP + K->ZBase : LOC_ABS + K->ABase;
+        if (LOC_KIND (F->PLoc) == LOC_ABS) {
+            F->AFirst = F->PSize;
+        }
+    }
+}
+
+/*****************************************************************************/
+/*                          what this file's functions do                    */
+/*****************************************************************************/
+
+static FILE* Info;
+
+static void PutSizes (const Fn* F)
+{
+    /* the parameters: the first one has the highest offset, and is the first in the list */
+    const Sym8* S;
+    const Sym8* L[64];
+    int N = 0, I;
+    for (S = F->Locals; S && N < 64; S = S->Next) {
+        if (S->Param) {
+            L[N++] = S;
+        }
+    }
+    if (N == 0 || F->Variadic) {
+        fprintf (Info, "-");
+        return;
+    }
+    for (;;) {
+        int M = -1;
+        for (I = 0; I < N; ++I) {
+            if (L[I] && (M < 0 || L[I]->Off > L[M]->Off)) {
+                M = I;
+            }
+        }
+        if (M < 0) {
+            break;
+        }
+        fprintf (Info, L[M]->Size == 1 || L[M]->Size == 2 || L[M]->Size == 4 ? "%d%s" : "x%d%s", L[M]->Size,
+                 L[M]->Size == 1 && L[M]->Uns ? "u" : "");
+        L[M] = 0;
+        for (I = 0; I < N && L[I] == 0; ++I) {
+        }
+        fprintf (Info, I < N ? "," : "");
+    }
+}
+
+static void PutTaken (const Node* N)
+{
+    if (N == 0) {
+        return;
+    }
+    if (N->Op == N_ADDR && N->S->Func && N->S->Name[0] == '_') {
+        fprintf (Info, "T %s\n", N->S->Name + 1);
+    }
+    PutTaken (N->A);
+    PutTaken (N->B);
+}
+
+static void PutAsm (const char* T)
+/* The names in an assembly line: called and used */
+{
+    for (; *T; ++T) {
+        if (*T == '_' && (T[-1] == ' ' || T[-1] == '\t' || T[-1] == '#' || T[-1] == '<' || T[-1] == '>' || T[-1] == '(')) {
+            int N = 1;
+            while (T[N] == '_' || (T[N] >= '0' && T[N] <= '9') || (T[N] >= 'a' && T[N] <= 'z') || (T[N] >= 'A' && T[N] <= 'Z')) {
+                ++N;
+            }
+            fprintf (Info, "T %.*s\nC %.*s x\n", N - 1, T + 1, N - 1, T + 1);
+            T += N - 1;
+        }
+    }
+}
+
+static void PutCalls (Fn* F)
+{
+    int I, J;
+    for (I = 0; I < F->StCount; ++I) {
+        const Stmt* S = F->St[I];
+        PutTaken (S->A);
+        PutTaken (S->B);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            PutTaken (S->Arg[J]);
+        }
+        if (S->Op == S_ASM) {
+            PutAsm (S->Text);
+        }
+        if (S->Op == S_CALL && S->A) {
+            fprintf (Info, "I\n");
+        }
+        if (S->Op == S_CALL && S->S && S->S->Name[0] == '_') {
+            fprintf (Info, "C %s ", S->S->Name + 1);
+            for (J = 0; J < S->Count; ++J) {
+                fprintf (Info, "%s%d", J ? "," : "", S->Arg[J]->Size);
+            }
+            fprintf (Info, S->Count ? "\n" : "-\n");
+            if (strcmp (S->S->Name, "_on_tick") == 0 && S->Count == 3) {
+                const Node* H = S->Arg[0];
+                if (H->Op == N_ADDR && H->S->Func) {
+                    fprintf (Info, "H %s\n", H->S->Name + 1);
+                } else if (H->Op != N_CONST) {
+                    fprintf (Info, "H *\n");
+                }
+            }
+        }
+    }
+}
+
+static char** DataRefs;                 /* names whose addresses are in initialized data */
+static int DataRefCount;
+
+void N8_DataRef (const char* Name)
+/* The address of this object (a label with an offset) is in initialized data */
+{
+    char Buf[300];
+    char* Q;
+    strncpy (Buf, Name, sizeof (Buf) - 1);
+    Buf[sizeof (Buf) - 1] = 0;
+    if ((Q = strpbrk (Buf, "+-")) != 0) {
+        *Q = 0;
+    }
+    if (Buf[0] == '_') {
+        N8_Sym (Buf)->Taken = 2;                /* for all functions */
+    } else if (Buf[0] == 'M') {
+        N8_DataSym (0, (unsigned) strtoul (Buf + 1, 0, 16))->Taken = 2;
+    }
+    if (Buf[0] == '_') {
+        DataRefs = xrealloc (DataRefs, (DataRefCount + 1) * sizeof (char*));
+        DataRefs[DataRefCount++] = xstrdup (Buf + 1);
+    }
+}
+
+/*****************************************************************************/
+/*                                   the file                                */
+/*****************************************************************************/
+
+static int Variants (Fn* F)
+/* The instructions in several ways; the shortest stays. 0: too few places for temporary values */
+{
+    int V, BestSize = 0, BestCount = 0, BestM = 0, BestX = 0;
+    int Regs = F->VCount;
+    Ins* I = 0;
+    for (V = 0; V < 2; ++V) {
+        int Size;
+        F->VCount = Regs;
+        if (!N8_Select (F, V)) {
+            break;
+        }
+        Size = N8_Finalize (F);
+        if (I == 0 || Size < BestSize) {
+            xfree (I);
+            I = F->I;
+            BestSize = Size;
+            BestCount = F->ICount;
+            BestM = F->EntryM;
+            BestX = F->EntryX;
+        } else {
+            xfree (F->I);
+        }
+        F->I = 0;
+        F->IMax = 0;
+    }
+    F->I = I;
+    F->EntryM = BestM;
+    F->EntryX = BestX;
+    F->ICount = F->IMax = BestCount;
+    return I != 0;
+}
+
+static void Generate (Fn* F)
+{
+    int Limit;
+    for (Limit = 3;; --Limit) {
+        N8_Places (F, Limit);
+        if (N8_DumpTrees) {
+            N8_Dump (F, stderr);
+        }
+        if (Variants (F)) {
+            break;
+        }
+        if (Limit == 0) {
+            Error ("'%s': expression too complex for the 65816 code generator", F->Name);
+            break;
+        }
+    }
+}
+
+void N8_Finish (void)
+/* Compile all functions of the file */
+{
+    Fn* F;
+    int I;
+    Asking = N8_ProgIn && N8_ProgOut;
+    if (N8_ProgOut) {
+        Info = fopen (N8_ProgOut, "w");
+        if (Info == 0) {
+            Fatal ("Cannot create '%s'", N8_ProgOut);
+        }
+        fprintf (Info, "F %s %%data s 0 - 0 0\n", N8_FileName);
+        for (I = 0; I < DataRefCount; ++I) {
+            fprintf (Info, "T %s\n", DataRefs[I]);
+        }
+    }
+    for (F = N8_Fns; F; F = F->Next) {
+        if (!SymIsOutputFunc (F->Func)) {
+            continue;
+        }
+        UseLabelPoolFromSegments (F->Seg);
+        N8_ProgFn (F);
+        N8_Build (F);
+        if (N8_DumpTrees) {
+            N8_Dump (F, stderr);
+        }
+        if (Info) {
+            Stmt** St = F->St;                  /* (its lines come after F's, which are known only at the end) */
+            FILE* Out = Info;
+            long Size;
+            char* Text;
+            Info = tmpfile ();
+            PutCalls (F);
+            Size = ftell (Info);
+            rewind (Info);
+            Text = xmalloc (Size + 1);
+            Size = (long) fread (Text, 1, Size, Info);
+            fclose (Info);
+            Info = Out;
+            (void) St;
+            N8_Optimize (F);
+            Generate (F);
+            fprintf (Info, "F %s %s %s%s%s%s %d ", N8_FileName, F->Name, F->IsStatic ? "s" : "", F->Variadic ? "v" : "",
+                     F->IsMain ? "m" : "", F->IsStatic || F->Variadic || F->IsMain ? "" : "-", F->RetSize);
+            PutSizes (F);
+            fprintf (Info, " %d %d\n", F->ZNeed, F->ANeed);
+            fwrite (Text, 1, Size, Info);
+            xfree (Text);
+            if (Asking) {
+                N8_Votes (F, Info);
+            }
+            continue;
+        }
+        N8_Optimize (F);
+        Generate (F);
+    }
+    if (Info) {
+        fclose (Info);
+    }
+}
+
+void N8_ProgFrames (void)
+/* The two areas are defined in main's file */
+{
+    PFn* M;
+    if (N8_ProgIn == 0) {
+        return;
+    }
+    M = Known ("main");
+    if (M && strcmp (M->File, N8_FileName) == 0) {
+        AddTextLine ("\t.exportzp\tzframe");
+        AddTextLine ("\t.export\t\taframe");
+        AddTextLine (".segment\t\"ZEROPAGE\": zeropage");
+        AddTextLine ("zframe:\t.res\t%d", ZTotal + (ZTotal == 0));
+        AddTextLine (".segment\t\"BSS\"");
+        AddTextLine ("aframe:\t.res\t%d", ATotal + (ATotal == 0));
+    } else {
+        AddTextLine ("\t.importzp\tzframe");
+    }
+}
+
+void N8_Output (const SegContext* S)
+/* Write a function's code */
+{
+    Fn* F;
+    for (F = N8_Fns; F && F->Seg != S; F = F->Next) {
+    }
+    if (F == 0 || F->ICount == 0) {
+        return;
+    }
+    if (F->OwnSize) {
+        fprintf (OutputFile, ".segment\t\"BSS\"\n\n%s:\n\t.res\t%d,$00\n\n", LocalDataLabelName (F->OwnLabel), F->OwnSize);
+    }
+    fprintf (OutputFile, ".segment\t\"%s\"\n\n", S->Code->SegName);
+    N8_Print (F, OutputFile);
+}

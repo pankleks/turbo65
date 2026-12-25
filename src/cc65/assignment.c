@@ -41,6 +41,7 @@
 #include "error.h"
 #include "expr.h"
 #include "loadexpr.h"
+#include "n816.h"
 #include "scanner.h"
 #include "stackptr.h"
 #include "stdnames.h"
@@ -123,6 +124,7 @@ static void CopyStruct (ExprDesc* LExpr, ExprDesc* RExpr)
         g_getimmed (CF_INT | CF_UNSIGNED | CF_CONST, SizeOf (ltype), 0);
 
         /* Call the memcpy function */
+        N8_LastFlags = CF_INT | CF_UNSIGNED;
         g_call (CF_FIXARGC, Func_memcpy, 4);
 
         /* The result is an rvalue referenced in the primary */
@@ -156,7 +158,7 @@ static void AssignedValue (const ExprDesc* Expr)
 ** result that was stored, which may have more bits.
 */
 {
-    if (CheckedSizeOf (Expr->Type) < SIZEOF_LONG && !ValueUnused (Expr)) {
+    if (CheckedSizeOf (Expr->Type) < SIZEOF_LONG && (N8 || !ValueUnused (Expr))) {
         g_regint (CG_TypeOf (Expr->Type) | CF_FORCECHAR);
     }
 }

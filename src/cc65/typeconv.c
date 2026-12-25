@@ -44,6 +44,7 @@
 #include "expr.h"
 #include "funcdesc.h"
 #include "loadexpr.h"
+#include "n816.h"
 #include "typecmp.h"
 #include "typeconv.h"
 

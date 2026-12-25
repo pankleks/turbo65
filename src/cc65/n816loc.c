@@ -1,0 +1,488 @@
+/* n816loc.c - 65816 code generator, part 3: a place for each variable. See n816.h */
+
+#include <stdlib.h>
+#include <string.h>
+
+/* common */
+#include "check.h"
+#include "xmalloc.h"
+
+/* cc65 */
+#include "asmlabel.h"
+#include "error.h"
+#include "n816.h"
+
+static Fn* F;                           /* the function in work */
+
+/*****************************************************************************/
+/*               operations that are routines get a statement                 */
+/*****************************************************************************/
+
+int N8_MulDigits (unsigned long C, int Size, signed char* D)
+/* C as a sum of powers of two with signs, D[i] = -1, 0, 1. Returns how many are not 0 */
+{
+    int I, N = 0;
+    long V = Size == 2 ? (long) (short) C : (long) (int) C;
+    for (I = 0; I < 33; ++I) {
+        D[I] = 0;
+        if (V & 1) {
+            D[I] = (V & 3) == 3 ? -1 : 1;
+            V -= D[I];
+            ++N;
+        }
+        V >>= 1;
+    }
+    return N;
+}
+
+int N8_DivShift (const Node* N)
+/* A signed division by a power of two that is done with a shift: the number of bits, else 0 */
+{
+    int K;
+    if (N->Op != N_DIV || N->B->Op != N_CONST) {
+        return 0;
+    }
+    K = N8_Power2 (N->B->V);
+    return K > 0 && K < (N->Size == 4 ? 16 : 15) ? K : 0;
+}
+
+int N8_IsRoutine (const Node* N)
+/* Is the operation done by a routine that uses the scratch bytes? */
+{
+    signed char D[33];
+    switch (N->Op) {
+        case N_DIV:
+            return N8_DivShift (N) == 0;
+        case N_UDIV: case N_MOD: case N_UMOD:
+            return 1;
+        case N_MUL:
+            return N->Size == 4 || N->B->Op != N_CONST || N8_MulDigits (N->B->V, 2, D) > 4;
+        case N_SHL: case N_SHR: case N_ASR:
+            return N->Size == 4 && N->B->Op != N_CONST;
+        default:
+            return 0;
+    }
+}
+
+static int Temps (const Node* N)
+/* About how many temporary values does the tree need? */
+{
+    int A, B;
+    if (N == 0 || N->Op == N_CONST || N->Op == N_ADDR || N->Op == N_VREG) {
+        return 0;
+    }
+    A = Temps (N->A);
+    B = N->B ? Temps (N->B) : 0;
+    if (N->B == 0) {
+        return A;
+    }
+    if (N->Size == 4 || N->A->Size == 4) {
+        return (A > B ? A : B) + 2;
+    }
+    if (N->B->Op == N_CONST || N->B->Op == N_ADDR || N->B->Op == N_VREG) {
+        return A > 0 ? A : (N->Op == N_MUL);
+    }
+    return B > A + 1 ? B : A + 1;
+}
+
+static Node* Before (int* At, Node* N)
+/* The value goes to a register in a statement of its own */
+{
+    Stmt* S = N8_NewStmt (S_ASSIGN);
+    long Min, Max;
+    N8_Range (N, &Min, &Max);
+    S->R = N8_NewReg (F, N->Size);
+    F->V[S->R].Min = Min;
+    F->V[S->R].Max = Max;
+    S->A = N;
+    N8_InsertStmt (F, (*At)++, S);
+    return N8_Reg (F, S->R);
+}
+
+static int Limit;                       /* temporary values that a tree may need */
+
+static int IsLeaf (const Node* N)
+{
+    return N->Op == N_CONST || N->Op == N_ADDR || N->Op == N_VREG ||
+           (N->Op == N_LOAD && (N->A->Op == N_CONST || N->A->Op == N_ADDR || N->A->Op == N_VREG));
+}
+
+static Node* Lower (int* At, Node* N, int Root)
+{
+    if (N == 0 || N->Op == N_CONST || N->Op == N_ADDR || N->Op == N_VREG) {
+        return N;
+    }
+    N->A = Lower (At, N->A, 0);
+    N->B = Lower (At, N->B, 0);
+    if (!Root && (N8_IsRoutine (N) || (Limit == 0 && !IsLeaf (N)))) {
+        return Before (At, N);          /* (with limit 0 every operation gets a statement of its own) */
+    }
+    if (Limit < 3 && (N->Size == 4 || N->A->Size == 4)) {
+        if (!IsLeaf (N->A) && !(N->Op == N_EXT && N->A->Size == 1)) {
+            N->A = Before (At, N->A);
+        }
+        if (N->B && !IsLeaf (N->B)) {
+            N->B = Before (At, N->B);
+        }
+    } else if (N->B && Limit < 2 && N->B->Op != N_CONST) {
+        if (!IsLeaf (N->A)) {
+            N->A = Before (At, N->A);
+        }
+        if (!IsLeaf (N->B)) {
+            N->B = Before (At, N->B);
+        }
+    } else if (N->B && Temps (N) > 3 && N->B->Op != N_CONST) {
+        if (N->A->Size > 1 && Temps (N->A) > 1) {
+            N->A = Before (At, N->A);
+        }
+        if (N->B->Size > 1 && Temps (N->B) > 1) {
+            N->B = Before (At, N->B);
+        }
+    }
+    return N;
+}
+
+static Node* Copy (const Node* N)
+/* (a tree may have become part of several statements) */
+{
+    Node* M;
+    if (N == 0) {
+        return 0;
+    }
+    M = xmalloc (sizeof (Node));
+    *M = *N;
+    M->A = Copy (N->A);
+    M->B = Copy (N->B);
+    return M;
+}
+
+static void LowerAll (void)
+{
+    int I, J;
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        S->A = Lower (&I, Copy (S->A), S->Op == S_ASSIGN);
+        S->B = Lower (&I, Copy (S->B), 0);
+        if (Limit < 3 && S->Op == S_STORE && S->Size == 4) {
+            if (S->B->Op != N_CONST && S->B->Op != N_VREG) {
+                S->B = Before (&I, S->B);
+            }
+            if (S->A->Op != N_ADDR && S->A->Op != N_VREG) {
+                S->A = Before (&I, S->A);
+            }
+        }
+        if (Limit < 3 && (S->Op == S_SWITCH || S->Op == S_BRANCH) && S->A->Size == 4 && S->A->Op != N_VREG) {
+            S->A = Before (&I, S->A);
+        }
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            S->Arg[J] = Lower (&I, Copy (S->Arg[J]), 0);
+        }
+    }
+}
+
+/*****************************************************************************/
+/*                                  places                                   */
+/*****************************************************************************/
+
+static unsigned* Inter;                 /* which registers live at the same time */
+static int Words;
+
+static void Together (int A, int B)
+{
+    if (A != B) {
+        BIT_SET (Inter + A * Words, B);
+        BIT_SET (Inter + B * Words, A);
+    }
+}
+
+static void ApartFrom (int R, const Node* N)
+/* A long's low word is stored before the rest of the tree is read: not over a register that the tree uses */
+{
+    if (N) {
+        if (N->Op == N_VREG) {
+            Together (R, N->R);
+        }
+        ApartFrom (R, N->A);
+        ApartFrom (R, N->B);
+    }
+}
+
+static void AddWeights (const Node* N, long W)
+{
+    if (N == 0) {
+        return;
+    }
+    if (N->Op == N_VREG) {
+        F->V[N->R].Weight += W;
+    }
+    AddWeights (N->A, W);
+    AddWeights (N->B, W);
+}
+
+static void Analyze (void)
+{
+    int B, I, J, R;
+    N8_Liveness (F);
+    Words = (F->VCount + 31) / 32 + 1;
+    Inter = xmalloc (F->VCount * Words * 4 + 4);
+    memset (Inter, 0, F->VCount * Words * 4 + 4);
+    for (B = 0; B < N8_BlockCount; ++B) {
+        const Block* K = &N8_Blocks[B];
+        unsigned* Live = xmalloc (Words * 4);
+        long W = 1;
+        for (I = 0; I < K->Depth && I < 5; ++I) {
+            W *= 5;
+        }
+        memcpy (Live, K->Out, Words * 4);
+        for (I = K->End - 1; I >= K->First; --I) {
+            const Stmt* S = F->St[I];
+            int Cross = 0;
+            if (S->R >= 0) {
+                F->V[S->R].Weight += W;
+                for (R = 0; R < F->VCount; ++R) {
+                    if (BIT_GET (Live, R)) {
+                        Together (S->R, R);
+                    }
+                }
+                BIT_CLR (Live, S->R);
+                if (S->Op == S_ASSIGN && F->V[S->R].Size == 4) {
+                    ApartFrom (S->R, S->A);
+                }
+            }
+            if (S->Op == S_CALL || S->Op == S_ASM) {
+                Cross = CROSS_CALL;
+                if (F->Rec != REC_NO && N8_ProgReenters (F, S)) {
+                    Cross |= CROSS_REENTER;
+                }
+            } else if (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (S->A)) {
+                Cross = CROSS_CALL;
+            }
+            if (Cross) {
+                for (R = 0; R < F->VCount; ++R) {
+                    if (BIT_GET (Live, R)) {
+                        F->V[R].Cross |= Cross;
+                    }
+                }
+            }
+            N8_StNoteUses (S, Live, 0);
+            AddWeights (S->A, W);
+            AddWeights (S->B, W);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                AddWeights (S->Arg[J], W);
+            }
+        }
+        if (B == 0) {                                   /* the parameters are there at the entry */
+            for (I = 0; I < F->VCount; ++I) {
+                for (J = 0; J < I; ++J) {
+                    if (BIT_GET (Live, I) && BIT_GET (Live, J)) {
+                        Together (I, J);
+                    }
+                }
+                if (BIT_GET (Live, I)) {
+                    F->V[I].Entry = 1;
+                    F->V[I].Weight += F->V[I].Param ? 1 : 0;
+                }
+            }
+        }
+        xfree (Live);
+    }
+}
+
+static int Overlap (int R, int OnStack, int Loc)
+/* Does a place collide with that of a register living at the same time? */
+{
+    int I;
+    for (I = 0; I < F->VCount; ++I) {
+        const VReg* V = &F->V[I];
+        if (V->Loc >= 0 && V->OnStack == OnStack && BIT_GET (Inter + R * Words, I) &&
+            Loc < V->Loc + V->Size && V->Loc < Loc + F->V[R].Size) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int Find (int R, int Kind, int From, int To)
+/* Look for a free place there */
+{
+    int L;
+    for (L = From; L + F->V[R].Size <= To; L += 2) {
+        if (Kind == LOC_SCRATCH && F->V[R].Size == 4 && (L & 3) != 2) {
+            continue;                   /* (not across the borders of the routines' operands) */
+        }
+        if (!Overlap (R, 0, Kind + L)) {
+            F->V[R].Loc = Kind + L;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ByWeight (const void* A, const void* B)
+{
+    const VReg* X = &F->V[*(const int*) A];
+    const VReg* Y = &F->V[*(const int*) B];
+    long D = Y->Weight * 4 / Y->Size - X->Weight * 4 / X->Size;
+    return D > 0 ? 1 : D < 0 ? -1 : *(const int*) A - *(const int*) B;
+}
+
+static int OnStackOnly (const VReg* V)
+{
+    if (F->StaticLocals || V->Static) {
+        return 0;                       /* the user says it */
+    }
+    return F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
+}
+
+void N8_Places (Fn* Func, int MaxTemps)
+{
+    int I, N = 0;
+    int* List;
+    Sym8* S;
+    int StackVars = 0, AUsed = 0, ZFirst, ZTop, ATop, OwnFirst;
+    int ParamStack;                     /* the parameters' distance from the function's own part of the stack */
+
+    F = Func;
+    Limit = MaxTemps;
+    LowerAll ();
+    Analyze ();
+    F->OwnSize = 0;
+    ParamStack = F->LastSize;
+    List = xmalloc ((F->VCount + 1) * sizeof (int));
+
+    /* arrays, structs and variables whose address is used */
+    for (S = F->Locals; S; S = S->Next) {
+        Sym8* T;
+        int Again;
+        if (!S->Taken) {
+            S->Loc = -1;
+            continue;
+        }
+        if (S->Param && F->Slots && S->Off >= F->LastSize) {
+            S->OnStack = 0;
+            S->Loc = F->PLoc + N8_ParamSlot (F, S->Off);
+            continue;
+        }
+        if (S->Param && S->Off >= ParamStack) {
+            S->OnStack = 1;
+            S->Loc = -2;                /* where the caller put it: N8_Places' end */
+            continue;
+        }
+        S->OnStack = F->Rec != REC_NO && !F->StaticLocals;
+        S->Loc = 0;
+        do {                            /* sharing memory with those of other blocks */
+            Again = 0;
+            for (T = F->Locals; T != S; T = T->Next) {
+                if (T->Taken && T->Loc >= 0 && !(T->Param && F->Slots && T->Off >= F->LastSize) && S->Loc < T->Loc + T->Size && T->Loc < S->Loc + S->Size &&
+                    !(S->Off < T->Off + T->Size && T->Off < S->Off + S->Size)) {
+                    S->Loc = T->Loc + T->Size;
+                    Again = 1;
+                }
+            }
+        } while (Again);
+        if (S->Loc + S->Size > StackVars) {
+            StackVars = S->Loc + S->Size;
+        }
+    }
+    StackVars = (StackVars + 1) & ~1;
+    F->StackFrame = 0;
+    if (F->Rec != REC_NO && !F->StaticLocals) {
+        F->StackFrame = StackVars;
+    } else {
+        int Base = LOC_OWN;
+        if (F->Rec == REC_NO && StackVars <= F->ASize - F->AFirst) {
+            Base = LOC_ABS + F->ABase + F->AFirst;
+            AUsed = StackVars;
+        } else {
+            F->OwnSize = StackVars;
+        }
+        for (S = F->Locals; S; S = S->Next) {
+            if (S->Taken && S->Loc >= 0 && !(S->Param && F->Slots && S->Off >= F->LastSize)) {
+                S->Loc += Base;
+            }
+        }
+    }
+
+    /* registers */
+    OwnFirst = F->OwnSize;
+    for (I = 0; I < F->VCount; ++I) {
+        VReg* V = &F->V[I];
+        V->Loc = -1;
+        V->OnStack = 0;
+        if (V->Param > F->LastSize && F->Slots) {
+            V->Loc = F->PLoc + N8_ParamSlot (F, V->Param - 1);
+        } else if (V->Param && !F->Slots && OnStackOnly (V) && (V->Cross || V->Weight <= 2) && !V->Narrow && V->Param - 1 >= ParamStack) {
+            V->OnStack = 1;
+            V->Loc = 0x8000 + V->Param - 1 - ParamStack;
+        } else if (V->Weight) {
+            List[N++] = I;
+        }
+    }
+    qsort (List, N, sizeof (int), ByWeight);
+    ZFirst = F->ZBase;
+    if (F->Slots && LOC_KIND (F->PLoc) == LOC_ZP) {
+        for (S = F->Locals; S; S = S->Next) {
+            if (S->Param && S->Taken) {
+                ZFirst = F->ZBase + F->PSize;
+            }
+        }
+    }
+    ZTop = F->ZBase + F->ZSize;
+    ATop = F->ABase + F->ASize;
+    for (I = 0; I < N; ++I) {
+        int R = List[I];
+        VReg* V = &F->V[R];
+        if (!V->Cross && Find (R, LOC_SCRATCH, 0, SCRATCH_VARS)) {
+            continue;
+        }
+        if (OnStackOnly (V)) {
+            int L = StackVars;
+            while (Overlap (R, 1, L)) {
+                L += 2;
+            }
+            V->OnStack = 1;
+            V->Loc = L;
+            if (L + V->Size > F->StackFrame) {
+                F->StackFrame = L + V->Size;
+            }
+            continue;
+        }
+        if (F->Rec != REC_ANYTIME && (V->Cross & CROSS_REENTER) == 0) {
+            if (Find (R, LOC_ZP, ZFirst, ZTop) || Find (R, LOC_ABS, F->ABase + F->AFirst + AUsed, ATop)) {
+                continue;
+            }
+        }
+        Find (R, LOC_OWN, OwnFirst, 0x4000);
+        if (LOC_OFFS (V->Loc) + V->Size > F->OwnSize) {
+            F->OwnSize = LOC_OFFS (V->Loc) + V->Size;
+        }
+    }
+
+    /* the parameters' places on the stack are behind the function's own ones */
+    for (I = 0; I < F->VCount; ++I) {
+        VReg* V = &F->V[I];
+        if (V->OnStack && V->Loc >= 0x8000) {
+            V->Loc += F->StackFrame - 0x8000;
+        }
+    }
+    for (S = F->Locals; S; S = S->Next) {
+        if (S->Taken && S->Loc == -2) {
+            S->Loc = F->StackFrame + S->Off - ParamStack;
+        }
+    }
+
+    /* what it would like to have in the frames of the whole program */
+    F->ZNeed = F->Slots && LOC_KIND (F->PLoc) == LOC_ZP ? F->PSize : 0;
+    for (I = 0; I < F->VCount; ++I) {
+        const VReg* V = &F->V[I];
+        if (V->Loc >= 0 && !V->OnStack && LOC_KIND (V->Loc) == LOC_ZP && LOC_OFFS (V->Loc) + V->Size - F->ZBase > F->ZNeed) {
+            F->ZNeed = LOC_OFFS (V->Loc) + V->Size - F->ZBase;
+        }
+    }
+    F->ANeed = AUsed;
+    if (F->OwnSize) {
+        F->OwnLabel = GetLocalDataLabel ();
+    }
+    xfree (List);
+    xfree (Inter);
+}

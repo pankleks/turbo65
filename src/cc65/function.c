@@ -53,6 +53,7 @@
 #include "stmt.h"
 #include "symtab.h"
 #include "function.h"
+#include "n816.h"
 
 
 
@@ -328,7 +329,7 @@ int F_AllocRegVar (Function* F, const Type* Type)
 */
 {
     /* Allow register variables only on top level and if enabled */
-    if (IS_Get (&EnableRegVars) && GetLexicalLevel () == LEX_LEVEL_FUNCTION) {
+    if (!N8 && IS_Get (&EnableRegVars) && GetLexicalLevel () == LEX_LEVEL_FUNCTION) {
 
         /* Get the size of the variable */
         unsigned Size = CheckedSizeOf (Type);
@@ -611,6 +612,12 @@ void NewFunc (SymEntry* Func, FuncDesc* D)
             /* Next parameter */
             Param = Param->NextSym;
         }
+    }
+
+    /* Forget the push of the last parameter: it stays in the registers */
+    if (N8) {
+        N8_Truncate (0);
+        N8_BeginFunc (Func, D);
     }
 
     /* Need a starting curly brace */

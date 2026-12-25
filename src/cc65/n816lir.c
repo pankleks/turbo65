@@ -1117,7 +1117,11 @@ static long Sizes (int Emit)
     int FlagM = 2;                      /* the size of A when N and Z were set, 0: they are not A's */
     int High = 0;                       /* A was loaded with 8 bits: its high byte may be anything */
     long Cost = 0;
-    memset (LHigh, 0, 0x10000);
+    for (I = 0; I < F->ICount; ++I) {
+        if (F->I[I].Op == I_LABEL) {
+            LHigh[F->I[I].L & 0xFFFF] = 0;
+        }
+    }
     for (I = 0; I < F->ICount; ++I) {
         const Ins* P = &F->I[I];
         int WM = P->M, WX = P->X, Rep = 0, Sep = 0;
@@ -1304,7 +1308,7 @@ static void Modes (void)
             LX[L] = 2;
         }
     }
-    for (Round = 0; Round < MaxRounds && F->ICount < 8000; ++Round) {
+    for (Round = 0; Round < MaxRounds && F->ICount < (MaxRounds == 1 ? 500 : 8000); ++Round) {
         long Best = Sizes (0);
         int Change = 0;
         for (I = 0; I < F->ICount; ++I) {

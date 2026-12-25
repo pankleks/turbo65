@@ -142,6 +142,9 @@ typedef struct {
     long            Weight;
     int             Loc;                /* place: LOC_xxx + offset; OnStack: offset in the stack frame; -1: none */
     int             Reg;                /* 1 + REG_xxx: it shall live there, 0: in memory */
+    int             Twin;               /* 1 + the register on the C stack that keeps the value while a call may come back to the function */
+    int             Stay;               /* .. and it lives there too, all the time */
+    int             IsTwin;
     int             Param;              /* 1 + its offset among the parameters, 0: no parameter */
     Sym8*           Home;               /* the parameter */
 } VReg;
@@ -261,6 +264,9 @@ void  N8_AddStmt (Fn* F, Stmt* S);
 void  N8_InsertStmt (Fn* F, int At, Stmt* S);
 void  N8_Build (Fn* F);
 
+/* n816inl.c */
+void  N8_Inline (void);
+
 /* n816opt.c */
 void  N8_Optimize (Fn* F);
 Node* N8_Simplify (Node* N);
@@ -297,6 +303,9 @@ void  N8_RangesAfter (const Stmt* S);                   /* .. behind the stateme
 #define BIT_GET(b, n)   ((b)[(n) / 32] >> ((n) % 32) & 1u)
 #define BIT_SET(b, n)   ((b)[(n) / 32] |= 1u << ((n) % 32))
 #define BIT_CLR(b, n)   ((b)[(n) / 32] &= ~(1u << ((n) % 32)))
+
+/* n816loop.c */
+void  N8_Loops (Fn* F);
 
 /* n816loc.c */
 void  N8_Lower (Fn* F, int MaxTemps);                  /* MaxTemps: 3, or less if N8_Select did not get through */

@@ -185,6 +185,7 @@ static void LowerAll (void)
 /*****************************************************************************/
 
 static unsigned* Inter;                 /* which registers live at the same time */
+static unsigned* InterOf;               /* .. of themselves, without the places they share */
 static int Words;
 
 static void Together (int A, int B)
@@ -194,6 +195,10 @@ static void Together (int A, int B)
         BIT_SET (Inter + B * Words, A);
     }
 }
+
+static int* CopyA;                      /* the copies: v = w */
+static int* CopyB;
+static int Copies;
 
 static void ApartFrom (int R, const Node* N)
 /* A long's low word is stored before the rest of the tree is read: not over a register that the tree uses */
@@ -228,6 +233,18 @@ static void Analyze (void)
     }
     N8_Liveness (F);
     Words = (F->VCount + 31) / 32 + 1;
+    xfree (CopyA);
+    xfree (CopyB);
+    CopyA = xmalloc ((F->StCount + 1) * sizeof (int));
+    CopyB = xmalloc ((F->StCount + 1) * sizeof (int));
+    Copies = 0;
+    for (I = 0; I < F->StCount; ++I) {
+        const Stmt* S = F->St[I];
+        if (S->Op == S_ASSIGN && S->A->Op == N_VREG && F->V[S->R].Size == F->V[S->A->R].Size) {
+            CopyA[Copies] = S->R;
+            CopyB[Copies++] = S->A->R;
+        }
+    }
     xfree (Inter);
     Inter = xmalloc (F->VCount * Words * 4 + 4);
     memset (Inter, 0, F->VCount * Words * 4 + 4);
@@ -245,7 +262,7 @@ static void Analyze (void)
             if (S->R >= 0) {
                 F->V[S->R].Weight += W;
                 for (R = 0; R < F->VCount; ++R) {
-                    if (BIT_GET (Live, R)) {
+                    if (BIT_GET (Live, R) && !(S->Op == S_ASSIGN && S->A->Op == N_VREG && S->A->R == R)) {      /* (a copy is the same) */
                         Together (S->R, R);
                     }
                 }
@@ -336,7 +353,7 @@ static int OnStackOnly (const VReg* V)
     if (F->StaticLocals || V->Static) {
         return 0;                       /* the user says it */
     }
-    return F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
+    return V->IsTwin || F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
 }
 
 void N8_Lower (Fn* Func, int MaxTemps)
@@ -345,6 +362,9 @@ void N8_Lower (Fn* Func, int MaxTemps)
     Limit = MaxTemps;
     LowerAll ();
     Analyze ();
+    xfree (InterOf);
+    InterOf = xmalloc (F->VCount * Words * 4 + 4);
+    memcpy (InterOf, Inter, F->VCount * Words * 4);
 }
 
 int N8_Candidate (const Fn* Func, int R, int Reg)
@@ -352,7 +372,7 @@ int N8_Candidate (const Fn* Func, int R, int Reg)
 {
     int I;
     const VReg* V = &Func->V[R];
-    if (V->Size != 2 || V->Cross || V->Weight == 0 || V->Reg || (V->Param > Func->LastSize && Func->Slots) ||
+    if (V->Size != 2 || V->Cross || V->Weight == 0 || V->Reg || V->IsTwin || (V->Param > Func->LastSize && Func->Slots) ||
         (V->Param > 1 && V->Param <= Func->LastSize) || (V->Static && V->Entry) || R == Func->VArgBase) {
         return 0;
     }
@@ -362,6 +382,35 @@ int N8_Candidate (const Fn* Func, int R, int Reg)
         }
     }
     return 1;
+}
+
+static int LikeCopy (int R)
+/* The place of a variable that it is copied from or to, if it is possible */
+{
+    int I;
+    for (I = 0; I < Copies; ++I) {
+        int P = CopyA[I] == R ? CopyB[I] : CopyB[I] == R ? CopyA[I] : R;
+        const VReg* V = &F->V[P];
+        if (P != R && V->Loc >= 0 && V->Loc < LOC_REG && !V->OnStack && !Overlap (R, 0, V->Loc) && !OnStackOnly (&F->V[R]) &&
+            !(LOC_KIND (V->Loc) == LOC_SCRATCH && F->V[R].Cross)) {
+            F->V[R].Loc = V->Loc;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int CopyCrosses (int R)
+/* Is there a copy that cannot be in the scratch bytes? Then this one has no place there either, but the same one */
+{
+    int I;
+    for (I = 0; I < Copies; ++I) {
+        int P = CopyA[I] == R ? CopyB[I] : CopyB[I] == R ? CopyA[I] : R;
+        if (P != R && F->V[P].Cross == CROSS_CALL && F->V[P].Reg == 0 && !BIT_GET (Inter + R * Words, P)) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 void N8_Places (Fn* Func)
@@ -375,6 +424,16 @@ void N8_Places (Fn* Func)
     F = Func;
     F->OwnSize = 0;
     ParamStack = F->LastSize;
+    memcpy (Inter, InterOf, F->VCount * Words * 4);
+    for (I = 0; I < F->VCount; ++I) {
+        const VReg* V = &F->V[I];
+        int J;
+        for (J = 0; V->Twin && V->Stay && J < F->VCount; ++J) {     /* what lives together with it cannot be where its copy is */
+            if (BIT_GET (Inter + I * Words, J) && J != V->Twin - 1) {
+                Together (V->Twin - 1, J);
+            }
+        }
+    }
     List = xmalloc ((F->VCount + 1) * sizeof (int));
 
     /* arrays, structs and variables whose address is used */
@@ -436,7 +495,9 @@ void N8_Places (Fn* Func)
         VReg* V = &F->V[I];
         V->Loc = -1;
         V->OnStack = 0;
-        if (V->Reg) {
+        if (V->Twin && V->Stay) {
+            continue;                   /* below */
+        } else if (V->Reg) {
             V->Loc = LOC_REG + V->Reg - 1;
         } else if (V->Param > F->LastSize && F->Slots) {
             V->Loc = F->PLoc + N8_ParamSlot (F, V->Param - 1);
@@ -461,7 +522,10 @@ void N8_Places (Fn* Func)
     for (I = 0; I < N; ++I) {
         int R = List[I];
         VReg* V = &F->V[R];
-        if (!V->Cross && Find (R, LOC_SCRATCH, 0, SCRATCH_VARS)) {
+        if (LikeCopy (R)) {
+            continue;
+        }
+        if (!V->Cross && !(F->Rec != REC_ANYTIME && CopyCrosses (R)) && Find (R, LOC_SCRATCH, 0, SCRATCH_VARS)) {
             continue;
         }
         if (OnStackOnly (V)) {
@@ -484,6 +548,14 @@ void N8_Places (Fn* Func)
         Find (R, LOC_OWN, OwnFirst, 0x4000);
         if (LOC_OFFS (V->Loc) + V->Size > F->OwnSize) {
             F->OwnSize = LOC_OFFS (V->Loc) + V->Size;
+        }
+    }
+
+    for (I = 0; I < F->VCount; ++I) {
+        VReg* V = &F->V[I];
+        if (V->Twin && V->Stay && V->Weight) {
+            V->OnStack = 1;
+            V->Loc = F->V[V->Twin - 1].Loc;
         }
     }
 

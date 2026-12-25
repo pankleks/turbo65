@@ -33,6 +33,7 @@
 #include "asmlabel.h"
 #include "codeseg.h"
 #include "error.h"
+#include "global.h"
 #include "n816.h"
 #include "output.h"
 #include "segments.h"
@@ -779,19 +780,47 @@ static int Try (Fn* F, Result* Best, int Quick)
     return Done;
 }
 
-static void Registers (Fn* F, Result* Best)
-/* Variables that live in A, X or Y all the time: each place is tried, one after the other, the best one stays */
+static long Work;                       /* instructions that the search may still write for this function */
+#define WORK            400000
+
+static int TryReg (Fn* F, int V, Result* Best)
+/* The variable with its copy on the C stack, in memory, in A, in X, in Y: the best place stays. Returns 1 if it is another one */
 {
-    int Regs = F->VCount, Any = 0;
+    int P, Old = F->V[V].Stay ? -1 : F->V[V].Reg, At = Old;
+    for (P = F->V[V].Twin ? -1 : 0; P <= REG_Y + 1; ++P) {
+        long Cost = Best->Cost;
+        F->V[V].Reg = F->V[V].Stay = 0;
+        if (Work <= 0 || P == Old || (P > 0 && !N8_Candidate (F, V, P - 1)) || (P == 0 && !F->V[V].Twin)) {
+            continue;
+        }
+        F->V[V].Reg = P > 0 ? P : 0;
+        F->V[V].Stay = P < 0;
+        N8_Places (F);
+        Try (F, Best, 1);
+        Work -= 2 * F->ICount;
+        if (Best->Cost < Cost) {
+            At = P;
+        }
+    }
+    F->V[V].Reg = At > 0 ? At : 0;
+    F->V[V].Stay = At < 0;
+    return At != Old;
+}
+
+static void Registers (Fn* F, Result* Best)
+/* Variables that live in A, X or Y all the time: each place is tried, one variable after the other, the best one stays */
+{
+    int Regs = F->VCount, Any = 0, I, Round;
     Result Now;
     char* Done = xmalloc (Regs + 1);
     memset (Done, 0, Regs + 1);
     memset (&Now, 0, sizeof (Now));
-    for (;;) {
-        int I, R, V = -1, At = 0;
+    Work = WORK;
+    while (Work > 0) {
+        int V = -1;
         for (I = 0; I < Regs; ++I) {
             if (!Done[I] && (V < 0 || F->V[I].Weight > F->V[V].Weight) &&
-                (N8_Candidate (F, I, REG_A) || N8_Candidate (F, I, REG_X) || N8_Candidate (F, I, REG_Y))) {
+                (F->V[I].Twin || N8_Candidate (F, I, REG_A) || N8_Candidate (F, I, REG_X) || N8_Candidate (F, I, REG_Y))) {
                 V = I;
             }
         }
@@ -802,25 +831,31 @@ static void Registers (Fn* F, Result* Best)
         if (Now.I == 0) {
             Try (F, &Now, 1);
         }
-        for (R = REG_X; R != REG_A + 3; ++R) {
-            long Old = Now.Cost;
-            if (!N8_Candidate (F, V, R % 3)) {
-                continue;
-            }
-            F->V[V].Reg = R % 3 + 1;
-            N8_Places (F);
-            Try (F, &Now, 1);
-            F->V[V].Reg = 0;
-            if (Now.Cost < Old) {
-                At = R % 3 + 1;
+        Any |= TryReg (F, V, &Now);
+    }
+    /* another place for one of them, now that the others have theirs? */
+    for (Round = 0; Any && Round < 2; ++Round) {
+        int Change = 0;
+        for (I = 0; I < Regs; ++I) {
+            if (F->V[I].Reg || F->V[I].Twin) {
+                Change |= TryReg (F, I, &Now);
             }
         }
-        F->V[V].Reg = At;
-        Any |= At;
+        if (!Change) {
+            break;
+        }
     }
     N8_Places (F);
     if (Any) {
+        long Old = Best->Cost;
         Try (F, Best, 0);
+        if (Best->Cost == Old) {                /* not better in the end: the places of the code that stays */
+            for (I = 0; I < Regs; ++I) {
+                F->V[I].Reg = 0;
+                F->V[I].Stay = F->V[I].Twin != 0;
+            }
+            N8_Places (F);
+        }
     }
     xfree (Now.I);
     xfree (Done);
@@ -872,12 +907,20 @@ void N8_Finish (void)
         }
     }
     for (F = N8_Fns; F; F = F->Next) {
+        if (SymIsOutputFunc (F->Func)) {
+            UseLabelPoolFromSegments (F->Seg);
+            N8_ProgFn (F);
+            N8_Build (F);
+        }
+    }
+    if (IS_Get (&Optimize)) {
+        N8_Inline ();
+    }
+    for (F = N8_Fns; F; F = F->Next) {
         if (!SymIsOutputFunc (F->Func)) {
             continue;
         }
         UseLabelPoolFromSegments (F->Seg);
-        N8_ProgFn (F);
-        N8_Build (F);
         if (N8_DumpTrees) {
             N8_Dump (F, stderr);
         }

@@ -2093,6 +2093,28 @@ static int AllUsesReachable (const Block* K, int At)
     return BIT_GET (K->Out, S->R) ? 0 : N;
 }
 
+static int AddsMore (const Node* N, int R)
+/* Is the register, or the register + a constant, added to something else? Then it is better a pointer: (r),y */
+{
+    if (N == 0) {
+        return 0;
+    }
+    if (N->Op == N_ADD && N->B->Op != N_CONST && N->B->Op != N_ADDR &&
+        (N8_SameTree (N->A, N8_Reg (F, R)) || N8_SameTree (N->B, N8_Reg (F, R)))) {
+        return 1;
+    }
+    return AddsMore (N->A, R) || AddsMore (N->B, R);
+}
+
+static int StAddsMore (const Stmt* S, int R)
+{
+    int J, N = AddsMore (S->A, R) || AddsMore (S->B, R);
+    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+        N |= AddsMore (S->Arg[J], R);
+    }
+    return N;
+}
+
 static int Addresses (void)
 /* r = index + variable; *(r + 2) ... : the index is enough in the register, the CPU adds the variable's address. For all uses */
 {
@@ -2108,7 +2130,13 @@ static int Addresses (void)
         Stmt* S = F->St[I];
         if (S->Op == S_ASSIGN && Defs[S->R] == 1 && !F->V[S->R].Param && !F->V[S->R].Phi && S->A->Op == N_ADD && S->A->B->Op == N_ADDR &&
             !S->A->B->S->Frame && NonNeg (S->A->A)) {
-            int R = N8_NewReg (F, 2);
+            int R;
+            for (J = 0; J < F->StCount && !StAddsMore (F->St[J], S->R); ++J) {
+            }
+            if (J < F->StCount) {
+                continue;
+            }
+            R = N8_NewReg (F, 2);
             Node* By = N8_Node (N_ADD, 2, N8_Reg (F, R), S->A->B);
             N8_Range (S->A->A, &F->V[R].Min, &F->V[R].Max);
             for (J = 0; J < F->StCount; ++J) {
@@ -2494,6 +2522,7 @@ void N8_Optimize (Fn* Func)
     CleanJumps ();
     SimplifyWithRanges ();
     CleanJumps ();
+    N8_Loops (F);
 }
 
 /*****************************************************************************/

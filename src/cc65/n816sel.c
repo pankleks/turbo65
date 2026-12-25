@@ -33,6 +33,7 @@ typedef struct {
 typedef struct { Reg A, X, Y; } State;
 static State Now;
 static int Flags;                       /* N and Z are those of A: 0 = no, 1 = of its low byte (or all), 2 = of all */
+static int FlagsVar, FlagsAt;           /* Z is that of a variable (1 + its number), if no instruction came since */
 static int Failed;                      /* too few places for temporary values */
 static int XBusy, YBusy;                /* X, Y holds an address that is needed */
 static int Keep[3];                     /* A, X, Y: 1 + the variable living there that this statement or a later one reads */
@@ -492,13 +493,13 @@ static void LoadIndex (Node* N, int Y)
 }
 
 static void LoadIndexTo (Node* N, int Y, int Final)
-/* The value to X or Y; through A if there is no other way. Final: the new value of the variable living there */
+/* The value to X or Y; through A if there is no other way. Final: 1 + the variable living there, this is its new value */
 {
     Reg* R = Y ? &Now.Y : &Now.X;
     Reg* Other = Y ? &Now.X : &Now.Y;
     long Step;
     Opnd O;
-    int Wide = IsByteValue (N) ? 0 : 2;
+    int Wide = IsByteValue (N) || (Final && IsByteValue (N8_Reg (F, Final - 1))) ? 0 : 2;
     if (Holds (R, N, 2)) {
         return;
     }
@@ -548,6 +549,9 @@ static void LoadIndexTo (Node* N, int Y, int Final)
                 }
                 O = StaticPlace (F->V[N->R].Loc, (int) N->V);
                 OpO (Y ? I_LDY : I_LDX, &O, 0);
+                if (!Wide) {
+                    F->I[F->ICount - 1].X = 0;                          /* (the high byte is 0, also with 8 bits) */
+                }
                 break;
             case N_LOAD:
                 O = N->A->Op == N_CONST ? NumOpnd (N->A->V, AM_MEM) : AddrOpnd (N->A);
@@ -1086,8 +1090,11 @@ static void MulConst (Node* N, int Need)
 }
 
 static void ShiftVar (Node* N, int Need)
-/* Shift of a word by a value: routines with the count in Y */
+/* Shift of a word by a value: routines with the count in Y, that is 65535 afterwards */
 {
+    if (YBusy) {                        /* an address that is needed is there */
+        Failed = 1;
+    }
     if (XLoadable (N->B)) {
         EvalA (N->A, N->Op == N_SHL ? Need : 2);
         LoadIndex (N->B, 1);
@@ -2056,6 +2063,20 @@ static Opnd Both (Node* A, Node* B, int Need)
     return O;
 }
 
+static void AnySize (const Reg* R, const Node* B)
+/* The comparison just written, of X or Y with a variable: both are from 0 to 255? */
+{
+    if (WidthOf (R) == 0 && B->Op == N_VREG && IsByteValue (B)) {
+        F->I[F->ICount - 1].X = 0;
+    }
+}
+
+static int ForIndex (Node* N)
+/* Can CPX and CPY read it? */
+{
+    return Kind (N, 2) == 1 && N->Op != N_ADD && XLoadable (N);
+}
+
 static void CondCompare (nop_t Op, Node* A, Node* B, int L)
 {
     int Old = TempUsed;
@@ -2135,6 +2156,10 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
 
     if (B->Op == N_CONST && B->V == 0) {
         if (Op == N_EQ || Op == N_NE) {
+            if (A->Op == N_VREG && A->V == 0 && A->Size == 2 && FlagsVar == A->R + 1 && FlagsAt == F->ICount) {
+                Branch (Op == N_EQ ? I_BEQ : I_BNE, L);                 /* (from the INX, DEC just before) */
+                return;
+            }
             if (A->Size == 2 && !Holds (&Now.A, A, 2) && (!Byte (A) || IsRegVar (A))) {
                 /* a value that is in X or Y, or that LDX can load */
                 if (Holds (&Now.X, A, 2)) {
@@ -2215,10 +2240,11 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
     }
 
     /* words; X and Y can be compared as well */
-    if ((Op == N_EQ || Op == N_NE || Op == N_ULT || Op == N_UGE) && !Holds (&Now.A, A, 2) && Kind (B, 2) == 1) {
+    if ((Op == N_EQ || Op == N_NE || Op == N_ULT || Op == N_UGE) && !Holds (&Now.A, A, 2) && ForIndex (B)) {
         if (Holds (&Now.X, A, 2)) {
             O = Get (B, 2);
             OpO (I_CPX, &O, 0);
+            AnySize (&Now.X, B);
             UnsignedBranch (Op, L);
             Flags = 0;
             return;
@@ -2226,6 +2252,7 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
         if (Holds (&Now.Y, A, 2)) {
             O = Get (B, 2);
             OpO (I_CPY, &O, 0);
+            AnySize (&Now.Y, B);
             UnsignedBranch (Op, L);
             Flags = 0;
             return;
@@ -2257,7 +2284,7 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
             B = T;
             Op = SwappedCmp (Op);
         }
-        if (IsRegVar (A) && Kind (B, 2) == 1 && !Holds (&Now.A, A, 2) && (Holds (&Now.X, A, 2) || Holds (&Now.Y, A, 2))) {
+        if (IsRegVar (A) && ForIndex (B) && !Holds (&Now.A, A, 2) && (Holds (&Now.X, A, 2) || Holds (&Now.Y, A, 2))) {
             O = Get (B, 2);
             OpO (Holds (&Now.X, A, 2) ? I_CPX : I_CPY, &O, 0);
         } else {
@@ -2321,6 +2348,16 @@ static int IsStep (const Node* N, const Node* Of, long* Step)
     return 0;
 }
 
+static int IsByteStep (const Node* N, Node* Of, long* Step)
+/* .. of which only the low byte is needed */
+{
+    if (N->Op == N_ADD && N->B->Op == N_CONST && N8_SameTree (Narrowed (N->A), Of)) {
+        *Step = (long) (signed char) N->B->V;
+        return *Step >= -2 && *Step <= 2;
+    }
+    return 0;
+}
+
 static iop_t ShiftOp (const Node* N, const Node* Of)
 /* N = Of << 1 or Of >> 1: the instruction, else I_LABEL */
 {
@@ -2358,6 +2395,12 @@ static void Routine16 (int R, Node* N)
     Flags = 0;
 }
 
+static void NoteFlags (int R)
+{
+    FlagsVar = R + 1;
+    FlagsAt = F->ICount;
+}
+
 static void AssignReg (int R, Node* N)
 /* .. to a variable that lives in A, X or Y */
 {
@@ -2373,16 +2416,30 @@ static void AssignReg (int R, Node* N)
         Now.A.Var = R + 1;
         return;
     }
-    if (N->Op == N_EXT && N->Uns && N->A->Size == 1 && IsByteValue (Self) && Holds (To, Self, 2) && IsStep (Narrowed (N), Self, &Step) &&
+    if (N->Op == N_EXT && N->Uns && N->A->Size == 1 && IsByteValue (Self) && Holds (To, Self, 2) && IsByteStep (Narrowed (N), Self, &Step) &&
         !(Reserved (Other) && WidthOf (Other))) {                       /* (with 8 bits it wraps around as it should) */
         DropWide (Other);
         Steps (Which == REG_X ? I_INX : I_INY, Which == REG_X ? I_DEX : I_DEY, Step, 1);
+        Lose (To);                      /* (copies of the old value too) */
         Flags = 0;
     } else {
-        LoadIndexTo (N->Size == 2 ? N : N8_Simplify (N8_Ext (N, 2, 1)), Which == REG_Y, 1);
+        LoadIndexTo (N->Size == 2 ? N : N8_Simplify (N8_Ext (N, 2, 1)), Which == REG_Y, R + 1);
     }
     KillReg (R);
     To->Var = R + 1;
+    if (F->ICount && (F->I[F->ICount - 1].Op == I_INX || F->I[F->ICount - 1].Op == I_DEX || F->I[F->ICount - 1].Op == I_INY ||
+                      F->I[F->ICount - 1].Op == I_DEY)) {
+        NoteFlags (R);
+    }
+}
+
+static void SamePlace (Reg* To, int R, Node* From)
+{
+    int Has = Holds (To, From, 2);
+    Drop (To, R, 0, 0, 0);
+    if (Has || (F->V[R].Loc >= LOC_REG && F->V[R].Loc == LOC_REG + NumberOf (To))) {
+        AddTree (To, N8_Reg (F, R), 2);
+    }
 }
 
 static void Assign (int R, Node* N)
@@ -2397,6 +2454,12 @@ static void Assign (int R, Node* N)
         if (N8_HasLoad (N, 1)) {
             EvalA (N, N->Size == 1 ? 1 : 2);
         }
+        return;
+    }
+    if (N->Op == N_VREG && N->V == 0 && F->V[N->R].Size == V->Size && F->V[N->R].Loc == V->Loc && F->V[N->R].OnStack == V->OnStack) {
+        SamePlace (&Now.A, R, N);       /* a copy to the place where it is */
+        SamePlace (&Now.X, R, N);
+        SamePlace (&Now.Y, R, N);
         return;
     }
     if (V->Size == 4) {
@@ -2422,6 +2485,7 @@ static void Assign (int R, Node* N)
             OpO (Step > 0 ? I_INC : I_DEC, &O, 2);
             KillReg (R);
             Flags = 0;
+            NoteFlags (R);
             return;
         }
         if (N->Op == N_EXT && N->Uns && IsByteValue (Self) && IsStep (Narrowed (N), Self, &Step)) {
@@ -3279,7 +3343,7 @@ int N8_Select (Fn* Func, int Bytes)
             LStates[S->L & 0xFFFF].Seen = 0;
         }
     }
-    TempUsed = XBusy = YBusy = Pushed = Failed = 0;
+    TempUsed = XBusy = YBusy = Pushed = Failed = FlagsVar = 0;
     LastIdx = 0;
     RegVars ();
     for (I = 0; I < 3; ++I) {

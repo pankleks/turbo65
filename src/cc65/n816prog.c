@@ -747,48 +747,97 @@ void N8_DataRef (const char* Name)
 /*                                   the file                                */
 /*****************************************************************************/
 
-static int Variants (Fn* F)
-/* The instructions in several ways; the shortest stays. 0: too few places for temporary values */
+typedef struct { long Cost; Ins* I; int Count, M, X; } Result;
+
+static int Try (Fn* F, Result* Best, int Quick)
+/* The instructions in several ways; the best result stays. 0: no result, there are too few places for temporary values */
 {
-    int V, BestSize = 0, BestCount = 0, BestM = 0, BestX = 0;
+    int V, Done = 0;
     int Regs = F->VCount;
-    Ins* I = 0;
+    unsigned Label = F->Seg->NextLabel;
     for (V = 0; V < 2; ++V) {
-        int Size;
+        long Cost;
         F->VCount = Regs;
+        F->Seg->NextLabel = Label;
         if (!N8_Select (F, V)) {
             break;
         }
-        Size = N8_Finalize (F);
-        if (I == 0 || Size < BestSize) {
-            xfree (I);
-            I = F->I;
-            BestSize = Size;
-            BestCount = F->ICount;
-            BestM = F->EntryM;
-            BestX = F->EntryX;
-        } else {
-            xfree (F->I);
+        Done = 1;
+        Cost = N8_Cost (F, N8_Finalize (F, Quick));
+        if (Best->I == 0 || Cost < Best->Cost) {
+            xfree (Best->I);
+            Best->I = xmalloc (F->ICount * sizeof (Ins) + 1);
+            memcpy (Best->I, F->I, F->ICount * sizeof (Ins));
+            Best->Count = F->ICount;
+            Best->Cost = Cost;
+            Best->M = F->EntryM;
+            Best->X = F->EntryX;
         }
-        F->I = 0;
-        F->IMax = 0;
     }
-    F->I = I;
-    F->EntryM = BestM;
-    F->EntryX = BestX;
-    F->ICount = F->IMax = BestCount;
-    return I != 0;
+    F->VCount = Regs;
+    F->Seg->NextLabel = Label;
+    return Done;
+}
+
+static void Registers (Fn* F, Result* Best)
+/* Variables that live in A, X or Y all the time: each place is tried, one after the other, the best one stays */
+{
+    int Regs = F->VCount, Any = 0;
+    Result Now;
+    char* Done = xmalloc (Regs + 1);
+    memset (Done, 0, Regs + 1);
+    memset (&Now, 0, sizeof (Now));
+    for (;;) {
+        int I, R, V = -1, At = 0;
+        for (I = 0; I < Regs; ++I) {
+            if (!Done[I] && (V < 0 || F->V[I].Weight > F->V[V].Weight) &&
+                (N8_Candidate (F, I, REG_A) || N8_Candidate (F, I, REG_X) || N8_Candidate (F, I, REG_Y))) {
+                V = I;
+            }
+        }
+        if (V < 0) {
+            break;
+        }
+        Done[V] = 1;
+        if (Now.I == 0) {
+            Try (F, &Now, 1);
+        }
+        for (R = REG_X; R != REG_A + 3; ++R) {
+            long Old = Now.Cost;
+            if (!N8_Candidate (F, V, R % 3)) {
+                continue;
+            }
+            F->V[V].Reg = R % 3 + 1;
+            N8_Places (F);
+            Try (F, &Now, 1);
+            F->V[V].Reg = 0;
+            if (Now.Cost < Old) {
+                At = R % 3 + 1;
+            }
+        }
+        F->V[V].Reg = At;
+        Any |= At;
+    }
+    N8_Places (F);
+    if (Any) {
+        Try (F, Best, 0);
+    }
+    xfree (Now.I);
+    xfree (Done);
 }
 
 static void Generate (Fn* F)
 {
     int Limit;
+    Result Best;
+    memset (&Best, 0, sizeof (Best));
     for (Limit = 3;; --Limit) {
-        N8_Places (F, Limit);
+        N8_Lower (F, Limit);
+        N8_Places (F);
         if (N8_DumpTrees) {
             N8_Dump (F, stderr);
         }
-        if (Variants (F)) {
+        if (Try (F, &Best, 0)) {
             break;
         }
         if (Limit == 0) {
@@ -796,6 +845,14 @@ static void Generate (Fn* F)
             break;
         }
     }
+    if (Best.I) {
+        Registers (F, &Best);
+    }
+    xfree (F->I);
+    F->I = Best.I;
+    F->ICount = F->IMax = Best.Count;
+    F->EntryM = Best.M;
+    F->EntryX = Best.X;
 }
 
 void N8_Finish (void)

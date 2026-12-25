@@ -222,8 +222,13 @@ static void AddWeights (const Node* N, long W)
 static void Analyze (void)
 {
     int B, I, J, R;
+    for (I = 0; I < F->VCount; ++I) {
+        F->V[I].Weight = 0;
+        F->V[I].Cross = F->V[I].Entry = 0;
+    }
     N8_Liveness (F);
     Words = (F->VCount + 31) / 32 + 1;
+    xfree (Inter);
     Inter = xmalloc (F->VCount * Words * 4 + 4);
     memset (Inter, 0, F->VCount * Words * 4 + 4);
     for (B = 0; B < N8_BlockCount; ++B) {
@@ -294,7 +299,7 @@ static int Overlap (int R, int OnStack, int Loc)
     int I;
     for (I = 0; I < F->VCount; ++I) {
         const VReg* V = &F->V[I];
-        if (V->Loc >= 0 && V->OnStack == OnStack && BIT_GET (Inter + R * Words, I) &&
+        if (V->Loc >= 0 && V->Loc < LOC_REG && V->OnStack == OnStack && BIT_GET (Inter + R * Words, I) &&
             Loc < V->Loc + V->Size && V->Loc < Loc + F->V[R].Size) {
             return 1;
         }
@@ -334,7 +339,32 @@ static int OnStackOnly (const VReg* V)
     return F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
 }
 
-void N8_Places (Fn* Func, int MaxTemps)
+void N8_Lower (Fn* Func, int MaxTemps)
+{
+    F = Func;
+    Limit = MaxTemps;
+    LowerAll ();
+    Analyze ();
+}
+
+int N8_Candidate (const Fn* Func, int R, int Reg)
+/* May the variable live in the register, with those that do already? */
+{
+    int I;
+    const VReg* V = &Func->V[R];
+    if (V->Size != 2 || V->Cross || V->Weight == 0 || V->Reg || (V->Param > Func->LastSize && Func->Slots) ||
+        (V->Param > 1 && V->Param <= Func->LastSize) || (V->Static && V->Entry) || R == Func->VArgBase) {
+        return 0;
+    }
+    for (I = 0; I < Func->VCount; ++I) {
+        if (Func->V[I].Reg == Reg + 1 && BIT_GET (Inter + R * Words, I)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void N8_Places (Fn* Func)
 {
     int I, N = 0;
     int* List;
@@ -343,9 +373,6 @@ void N8_Places (Fn* Func, int MaxTemps)
     int ParamStack;                     /* the parameters' distance from the function's own part of the stack */
 
     F = Func;
-    Limit = MaxTemps;
-    LowerAll ();
-    Analyze ();
     F->OwnSize = 0;
     ParamStack = F->LastSize;
     List = xmalloc ((F->VCount + 1) * sizeof (int));
@@ -409,7 +436,9 @@ void N8_Places (Fn* Func, int MaxTemps)
         VReg* V = &F->V[I];
         V->Loc = -1;
         V->OnStack = 0;
-        if (V->Param > F->LastSize && F->Slots) {
+        if (V->Reg) {
+            V->Loc = LOC_REG + V->Reg - 1;
+        } else if (V->Param > F->LastSize && F->Slots) {
             V->Loc = F->PLoc + N8_ParamSlot (F, V->Param - 1);
         } else if (V->Param && !F->Slots && OnStackOnly (V) && (V->Cross || V->Weight <= 2) && !V->Narrow && V->Param - 1 >= ParamStack) {
             V->OnStack = 1;
@@ -480,9 +509,8 @@ void N8_Places (Fn* Func, int MaxTemps)
         }
     }
     F->ANeed = AUsed;
-    if (F->OwnSize) {
+    if (F->OwnSize && F->OwnLabel == 0) {
         F->OwnLabel = GetLocalDataLabel ();
     }
     xfree (List);
-    xfree (Inter);
 }

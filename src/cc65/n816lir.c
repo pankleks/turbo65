@@ -534,7 +534,7 @@ static int Transfer (const Ins* P, Bits* L)
         case I_CMP:             Use = A_; Def = NZ_ | C_; break;
         case I_CPX:             Use = X_; Def = NZ_ | C_; break;
         case I_CPY:             Use = Y_; Def = NZ_ | C_; break;
-        case I_BIT:             Use = A_; Def = NZ_; break;
+        case I_BIT:             Use = P->Mode == AM_IMM && P->V >= 0 && P->V <= 0xFF ? 1 << L_AL : A_; Def = NZ_; break;
         case I_INC: case I_DEC: Def = Mem ? NZ_ : DA_ | NZ_; Use = Mem ? 0 : A_; break;
         case I_ASL: case I_LSR: Def = Mem ? NZ_ | C_ : DA_ | NZ_ | C_; Use = Mem ? 0 : A_; break;
         case I_ROL: case I_ROR: Def = Mem ? NZ_ | C_ : DA_ | NZ_ | C_; Use = C_ | (Mem ? 0 : A_); break;
@@ -1121,7 +1121,8 @@ static long Sizes (int Emit)
     for (I = 0; I < F->ICount; ++I) {
         const Ins* P = &F->I[I];
         int WM = P->M, WX = P->X, Rep = 0, Sep = 0;
-        int W = 2 + 3 * Depth[I];
+        long Fast = 1L << (3 * (Depth[I] < 4 ? Depth[I] : 4));          /* (the units of N8_Cost: twice the cycles, 32 for a byte) */
+        long Switch = 6 * Fast + 64, Longer = 2 * Fast + 32;
         if (P->Op == I_LABEL) {
             if (Dead) {
                 M = LM[P->L & 0xFFFF];
@@ -1154,13 +1155,13 @@ static long Sizes (int Emit)
             if (Rep) {
                 S.Op = I_REP;
                 S.V = Rep;
-                Cost += 2 * W;
+                Cost += Switch;
                 if (Emit) { Put (S); }
             }
             if (Sep) {
                 S.Op = I_SEP;
                 S.V = Sep;
-                Cost += 2 * W;
+                Cost += Switch;
                 if (Emit) { Put (S); }
             }
             M = WM ? WM : M;
@@ -1170,12 +1171,12 @@ static long Sizes (int Emit)
             if (M == 1 && (FlagM == 1 || !HAS (&ModeIn[I + 1], L_NZ))) {
                 continue;
             }
-            Cost += (M + 1) * W;
+            Cost += (M + 1) * Longer;
         } else if (P->Mode == AM_IMM && P->M == 0 && M == 2) {
-            Cost += W;
+            Cost += Longer;
         }
         if (P->Chain && M == 2 && High) {
-            Cost += 3 * W;
+            Cost += 3 * Longer;
             High = 0;
             if (Emit) {
                 Ins Z;
@@ -1236,6 +1237,8 @@ static long Sizes (int Emit)
     }
     return Cost;
 }
+
+static int MaxRounds;
 
 static void Modes (void)
 {
@@ -1301,7 +1304,7 @@ static void Modes (void)
             LX[L] = 2;
         }
     }
-    for (Round = 0; Round < 3 && F->ICount < 8000; ++Round) {
+    for (Round = 0; Round < MaxRounds && F->ICount < 8000; ++Round) {
         long Best = Sizes (0);
         int Change = 0;
         for (I = 0; I < F->ICount; ++I) {
@@ -1391,7 +1394,7 @@ static int FarBranches (void)
     return Size;
 }
 
-int N8_Finalize (Fn* Func)
+int N8_Finalize (Fn* Func, int Quick)
 {
     int N;
     F = Func;
@@ -1399,7 +1402,8 @@ int N8_Finalize (Fn* Func)
     }
     Dead ();
     TailCalls ();
-    for (N = 0; N < 300 && CrossJump (); ++N) {
+    MaxRounds = Quick ? 1 : 3;
+    for (N = 0; N < 300 && !Quick && CrossJump (); ++N) {
         Jumps ();
     }
     Jumps ();
@@ -1417,6 +1421,68 @@ int N8_Finalize (Fn* Func)
     F->EntryM = EntryM;
     F->EntryX = EntryX;
     return FarBranches ();
+}
+
+static int Cycles (const Ins* I)
+/* Twice the cycles of the instruction */
+{
+    int M16 = I->M == 2, X16 = I->X == 2, N;
+    int Index = I->Op == I_LDX || I->Op == I_LDY || I->Op == I_STX || I->Op == I_STY || I->Op == I_CPX || I->Op == I_CPY;
+    int Write = I->Op == I_STA || I->Op == I_STZ;
+    int Modify = (I->Op >= I_INC && I->Op <= I_TRB);
+    switch (I->Op) {
+        case I_LABEL: case I_ADDR: return 0;
+        case I_ZX:      return 4 + 2 * M16;
+        case I_ASM:     return 8;
+        case I_REP: case I_SEP: case I_XBA: return 6;
+        case I_JSR:     return I->Sym[0] == 'n' ? 60 : 24;              /* (with the RTS; about what a routine takes) */
+        case I_RTS:     return 0;
+        case I_JMP: case I_BRA: return 6;
+        case I_JMPX:    return 12;
+        case I_MVN:     return 100;
+        default:        break;
+    }
+    if (IsBranch (I)) {
+        return I->Far ? 7 : 5;
+    }
+    if (Index) {
+        M16 = X16;
+    }
+    switch (I->Mode) {
+        case AM_NONE: case AM_ACC: return 4;
+        case AM_IMM:    return 4 + 2 * M16;
+        case AM_MEM:    N = I->Zp ? 6 : 8; break;
+        case AM_X:      N = I->Zp ? 8 : 8 + (X16 || Write); break;
+        case AM_Y:      N = 8 + (X16 || Write); break;
+        case AM_IND:    N = 10; break;
+        default:        N = 10 + (X16 || Write); break;
+    }
+    return N + 2 * M16 + (Modify ? 4 + 2 * M16 : 0);
+}
+
+long N8_Cost (const Fn* Fu, int Size)
+/* Size and speed as one number: a loop runs eight times, a byte costs as much as two cycles in a loop */
+{
+    int I, J;
+    long Sum = 0;
+    unsigned char* D = xmalloc (Fu->ICount + 1);
+    F = (Fn*) Fu;
+    memset (D, 0, Fu->ICount + 1);
+    FindLabels ();
+    for (I = 0; I < F->ICount; ++I) {
+        if (IsBranch (&F->I[I])) {
+            for (J = LabelPos[F->I[I].L & 0xFFFF]; J <= I; ++J) {
+                if (D[J] < 4) {
+                    ++D[J];
+                }
+            }
+        }
+    }
+    for (I = 0; I < F->ICount; ++I) {
+        Sum += (long) Cycles (&F->I[I]) << (3 * D[I]);
+    }
+    xfree (D);
+    return Sum + 32L * Size;
 }
 
 /*****************************************************************************/

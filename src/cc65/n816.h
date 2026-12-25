@@ -141,6 +141,7 @@ typedef struct {
     long            TMin, TMax;
     long            Weight;
     int             Loc;                /* place: LOC_xxx + offset; OnStack: offset in the stack frame; -1: none */
+    int             Reg;                /* 1 + REG_xxx: it shall live there, 0: in memory */
     int             Param;              /* 1 + its offset among the parameters, 0: no parameter */
     Sym8*           Home;               /* the parameter */
 } VReg;
@@ -152,6 +153,10 @@ typedef struct {
 #define LOC_ZP          0x10000         /* zframe */
 #define LOC_ABS         0x20000         /* aframe */
 #define LOC_OWN         0x30000         /* static memory of the function */
+#define LOC_REG         0x40000         /* a register as long as it lives: + REG_A, REG_X, REG_Y */
+#define REG_A           0
+#define REG_X           1
+#define REG_Y           2
 #define LOC_KIND(L)     ((L) & 0x70000)
 #define LOC_OFFS(L)     ((L) & 0xFFFF)
 #define SCRATCH_VARS    10              /* sreg, regsave, ptr1, ptr2: variables */
@@ -294,7 +299,9 @@ void  N8_RangesAfter (const Stmt* S);                   /* .. behind the stateme
 #define BIT_CLR(b, n)   ((b)[(n) / 32] &= ~(1u << ((n) % 32)))
 
 /* n816loc.c */
-void  N8_Places (Fn* F, int MaxTemps);                 /* MaxTemps: 3, or less if N8_Select did not get through */
+void  N8_Lower (Fn* F, int MaxTemps);                  /* MaxTemps: 3, or less if N8_Select did not get through */
+void  N8_Places (Fn* F);
+int   N8_Candidate (const Fn* F, int R, int Reg);       /* may the variable live in the register, with those that do already? */
 int   N8_DivShift (const Node* N);
 int   N8_IsRoutine (const Node* N);
 int   N8_MulDigits (unsigned long C, int Size, signed char* D);
@@ -303,7 +310,8 @@ int   N8_MulDigits (unsigned long C, int Size, signed char* D);
 int   N8_Select (Fn* F, int ByteIndex);                 /* 0: too few places for temporary values */
 
 /* n816lir.c */
-int   N8_Finalize (Fn* F);                              /* returns its size */
+int   N8_Finalize (Fn* F, int Quick);                   /* returns its size. Quick: only to compare several ways */
+long  N8_Cost (const Fn* F, int Size);                  /* of size and speed */
 void  N8_Print (const Fn* F, FILE* Out);
 void  N8_Votes (const Fn* F, FILE* Out);                /* which sizes of the registers would be good at the calls? */
 

@@ -24,12 +24,21 @@ static Fn* F;                           /* the function in work */
 /*****************************************************************************/
 
 #define ALTS 5
-typedef struct { Node* T[ALTS]; unsigned char W[ALTS]; int N; } Reg;           /* W: 1 = only the low byte, 2 = all */
+typedef struct {
+    Node* T[ALTS];
+    unsigned char W[ALTS];              /* 1 = only the low byte, 2 = all */
+    int N;
+    int Var;                            /* 1 + the variable that lives in the register, if its value is there now */
+} Reg;
 typedef struct { Reg A, X, Y; } State;
 static State Now;
 static int Flags;                       /* N and Z are those of A: 0 = no, 1 = of its low byte (or all), 2 = of all */
 static int Failed;                      /* too few places for temporary values */
-static int XBusy;                       /* X holds an address that is needed */
+static int XBusy, YBusy;                /* X, Y holds an address that is needed */
+static int Keep[3];                     /* A, X, Y: 1 + the variable living there that this statement or a later one reads */
+static int* LiveVar[3];                 /* .. alive before each statement */
+static int* OutVar[3];                  /* .. behind it */
+static int AnyVar;                      /* is there one? */
 static int LastIdx;                     /* the index register used last */
 static int Pushed;                      /* bytes on the C stack for a call in work */
 static int TempUsed;                    /* bits: words of the scratch bytes for temporary values */
@@ -53,6 +62,9 @@ static int Holds (const Reg* R, Node* N, int W)
     if (W == 1) {
         N = Narrowed (N);
     }
+    if (R->Var && N->Op == N_VREG && N->R == R->Var - 1 && N->V == 0) {
+        return 1;
+    }
     for (I = 0; I < R->N; ++I) {
         if (W == 1) {
             if (N8_SameTree (Narrowed (R->T[I]), N)) {
@@ -70,8 +82,35 @@ static int Holds (const Reg* R, Node* N, int W)
     return 0;
 }
 
+static int IsRegVar (const Node* N)
+/* A variable that lives in A, X or Y */
+{
+    return N->Op == N_VREG && F->V[N->R].Loc >= LOC_REG;
+}
+
+static int NumberOf (const Reg* R)
+{
+    return R == &Now.A ? REG_A : R == &Now.X ? REG_X : REG_Y;
+}
+
+static int Reserved (const Reg* R)
+/* Does the value of a variable live there that is still needed? */
+{
+    return R->Var && Keep[NumberOf (R)] == R->Var;
+}
+
+static void Lose (Reg* R)
+/* No one knows what is there */
+{
+    R->N = R->Var = 0;
+}
+
 static void AddTree (Reg* R, Node* N, int W)
 {
+    if (IsRegVar (N) && F->V[N->R].Loc == LOC_REG + NumberOf (R)) {
+        R->Var = N->R + 1;
+        return;
+    }
     if (N8_HasLoad (N, 1) || Holds (R, N, W)) {
         return;
     }
@@ -86,7 +125,7 @@ static void AddTree (Reg* R, Node* N, int W)
 
 static void SetTree (Reg* R, Node* N, int W)
 {
-    R->N = 0;
+    Lose (R);
     if (N) {
         AddTree (R, N, W);
     }
@@ -96,6 +135,9 @@ static void Drop (Reg* R, int VReg, const Node* Addr, int Size, int All)
 /* Forget what depends on a register, or on memory */
 {
     int I, N = 0;
+    if (VReg >= 0 && R->Var == VReg + 1) {
+        R->Var = 0;
+    }
     for (I = 0; I < R->N; ++I) {
         if (VReg >= 0 ? !N8_Uses (R->T[I], VReg) : !N8_Reads (R->T[I], All ? 0 : Addr, Size)) {
             R->T[N] = R->T[I];
@@ -130,6 +172,9 @@ static void Meet (Reg* A, const Reg* B)
 /* What is known on both ways */
 {
     int I, J, N = 0;
+    if (A->Var != B->Var) {
+        A->Var = 0;
+    }
     for (I = 0; I < A->N; ++I) {
         for (J = 0; J < B->N; ++J) {
             if (N8_SameTree (A->T[I], B->T[J])) {
@@ -176,6 +221,9 @@ static int WidthOf (const Reg* R)
 /* The size that an index register must have, for what it holds: 0 = any */
 {
     int I;
+    if (R->Var && F->V[R->Var - 1].Min >= 0 && F->V[R->Var - 1].Max <= 255) {
+        return 0;
+    }
     for (I = 0; I < R->N; ++I) {
         if (R->W[I] == 2 && IsByteValue (R->T[I])) {
             return 0;
@@ -188,7 +236,7 @@ static void DropWide (Reg* R)
 /* X and Y get 8 bits: a longer value is lost */
 {
     if (WidthOf (R) == 2) {
-        R->N = 0;
+        Lose (R);
     }
 }
 
@@ -223,6 +271,15 @@ static void Imm (iop_t Op, long V, int M)
     int Index = Op == I_LDX || Op == I_LDY || Op == I_CPX || Op == I_CPY;
     Ins* I = Emit0 (Op, AM_IMM, Index ? 0 : M, Index && (V & 0xFF00) ? 2 : 0);
     I->V = V & 0xFFFF;
+}
+
+static void ImmIndex (iop_t Op, long V, const Reg* R)
+/* CPX, CPY: X and Y as wide as what they hold */
+{
+    Imm (Op, V, 0);
+    if (WidthOf (R)) {
+        F->I[F->ICount - 1].X = 2;
+    }
 }
 
 static void OpO (iop_t Op, const Opnd* O, int M)
@@ -427,8 +484,15 @@ static Opnd NumOpnd (long V, iam_t Mode)
     return O;
 }
 
+static void LoadIndexTo (Node* N, int Y, int Final);
+
 static void LoadIndex (Node* N, int Y)
-/* The value to X or Y; through A if there is no other way */
+{
+    LoadIndexTo (N, Y, 0);
+}
+
+static void LoadIndexTo (Node* N, int Y, int Final)
+/* The value to X or Y; through A if there is no other way. Final: the new value of the variable living there */
 {
     Reg* R = Y ? &Now.Y : &Now.X;
     Reg* Other = Y ? &Now.X : &Now.Y;
@@ -438,13 +502,17 @@ static void LoadIndex (Node* N, int Y)
     if (Holds (R, N, 2)) {
         return;
     }
-    CHECK (Y || !XBusy);
+    if ((Y ? YBusy : XBusy) || (!Final && Reserved (R))) {
+        Failed = 1;                     /* (only with variables in X and Y: another place for them, then) */
+        return;
+    }
     Flags = 0;
     if (Holds (Other, N, 2)) {
         Op0 (Y ? I_TXY : I_TYX, 0, Wide);
     } else if (StepFrom (R, N, &Step)) {
         Steps (Y ? I_INY : I_INX, Y ? I_DEY : I_DEX, Step, Wide || WidthOf (R) ? 2 : 0);
-    } else if (ByteIndex && !Wide && N->Op == N_EXT && N->A->Size == 1 && !(XBusy && WidthOf (&Now.X))) {
+    } else if (ByteIndex && !Wide && N->Op == N_EXT && N->A->Size == 1 && !(XBusy && WidthOf (&Now.X)) && !(YBusy && WidthOf (&Now.Y)) &&
+               !(Reserved (Other) && WidthOf (Other))) {
         /* a char: with 8 bits. The high byte is 0 then */
         if (Holds (&Now.A, N->A, 1) || Kind (N->A, 1) != 1 || Get (N->A, 1).Mode != AM_MEM) {
             EvalA (N->A, 1);
@@ -474,6 +542,10 @@ static void LoadIndex (Node* N, int Y)
                 OpO (Y ? I_LDY : I_LDX, &O, 0);
                 break;
             case N_VREG:
+                if (IsRegVar (N)) {
+                    Failed = 1;         /* (its value is lost) */
+                    return;
+                }
                 O = StaticPlace (F->V[N->R].Loc, (int) N->V);
                 OpO (Y ? I_LDY : I_LDX, &O, 0);
                 break;
@@ -491,17 +563,23 @@ static void LoadIndex (Node* N, int Y)
 }
 
 static int Index (Node* N, int OnlyX)
-/* The value to an index register, returns AM_X or AM_Y */
+/* The value to an index register, returns AM_X or AM_Y. OnlyX: 1 = X, 2 = X if it is free */
 {
     int Y;
+    int NoX = XBusy || Reserved (&Now.X);
+    int NoY = YBusy || Reserved (&Now.Y);
     if (Holds (&Now.X, N, 2)) {
         Y = 0;
-    } else if (!OnlyX && Holds (&Now.Y, N, 2)) {
+    } else if (OnlyX != 1 && Holds (&Now.Y, N, 2)) {
         Y = 1;
+    } else if (OnlyX == 1) {
+        Y = 0;
+    } else if (NoX || NoY) {
+        Y = NoX;
     } else if (OnlyX) {
         Y = 0;
     } else {
-        Y = XBusy || (LastIdx == AM_X && Now.X.N > 0);
+        Y = (LastIdx == AM_X && Now.X.N > 0);
     }
     LoadIndex (N, Y);
     return LastIdx = Y ? AM_Y : AM_X;
@@ -622,7 +700,7 @@ static Opnd StackOpnd (long Off)
 }
 
 static Opnd Addr (Node* A, int OnlyX)
-/* The operand for memory at the address; may use A if AddrKind is 0. OnlyX: no Y */
+/* The operand for memory at the address; may use A if AddrKind is 0. OnlyX: 1 = no Y, 2 = no (zp) */
 {
     Opnd O;
     long Off;
@@ -658,7 +736,7 @@ static Opnd Addr (Node* A, int OnlyX)
     }
     if (SmallOffset (A)) {
         /* (with X it is shorter: "lda 4,x") */
-        int Mode = OnlyX || !XBusy ? Index (A->A, 1) : Index (A->A, 0);
+        int Mode = Index (A->A, OnlyX == 1 ? 1 : 2);
         return NumOpnd (A->B->V, Mode);
     }
     if (!OnlyX && A->Op == N_ADD && !Holds (&Now.X, A, 2)) {
@@ -670,7 +748,7 @@ static Opnd Addr (Node* A, int OnlyX)
             return O;
         }
     }
-    return NumOpnd (0, OnlyX || !XBusy ? Index (A, 1) : Index (A, 0));
+    return NumOpnd (0, Index (A, OnlyX == 1 ? 1 : 2));
 }
 
 static Node* Fit (Node* N, int Need)
@@ -680,7 +758,7 @@ static Node* Fit (Node* N, int Need)
         N = Narrowed (N);
         if (N->Op == N_SHR && N->B->Op == N_CONST && (N->B->V & 7) == 0 && N->B->V < 8 * N->A->Size) {         /* another byte */
             int K = (int) N->B->V / 8;
-            if (N->A->Op == N_VREG) {
+            if (N->A->Op == N_VREG && !IsRegVar (N->A)) {
                 return RegPart (N->A, K);
             }
             if (N->A->Op == N_LOAD && !N->A->Vol) {
@@ -717,7 +795,7 @@ static int Kind (Node* N, int Need)
     switch (N->Op) {
         case N_CONST:   return 1;
         case N_ADDR:    return !IsStackSym (N);
-        case N_VREG:    return IsStackReg (N) ? 2 : 1;
+        case N_VREG:    return IsRegVar (N) ? 0 : IsStackReg (N) ? 2 : 1;
         case N_LOAD:    return (N->Size >= Need && !(N->Vol && N->Size != Need)) ? AddrKind (N->A) : 0;
         default:        return 0;
     }
@@ -739,6 +817,10 @@ static Opnd Get (Node* N, int Need)
             O.Mode = AM_IMM;
             return O;
         case N_VREG:
+            if (IsRegVar (N)) {
+                Failed = 1;
+                return O;
+            }
             if (IsStackReg (N)) {
                 return StackOpnd (F->V[N->R].Loc + N->V + Pushed);
             }
@@ -748,7 +830,9 @@ static Opnd Get (Node* N, int Need)
             O.Vol = N->Vol;
             return O;
         default:
-            Internal ("n816: '%s': no operand", F->Name);
+            if (!Failed) {
+                Internal ("n816: '%s': no operand", F->Name);
+            }
             return O;
     }
 }
@@ -773,6 +857,18 @@ static void StoreReg (int R, int Off)
 /* A, all 16 bits, to a register */
 {
     Opnd O;
+    if (F->V[R].Loc >= LOC_REG) {
+        Reg* To = F->V[R].Loc == LOC_REG + REG_X ? &Now.X : &Now.Y;
+        int Wide = F->V[R].Min >= 0 && F->V[R].Max <= 255 ? 0 : 2;
+        if (F->V[R].Loc != LOC_REG + REG_A) {
+            Op0 (To == &Now.X ? I_TAX : I_TAY, 2, Wide);
+            Lose (To);
+            To->Var = R + 1;
+        } else {
+            Now.A.Var = R + 1;
+        }
+        return;
+    }
     if (F->V[R].OnStack) {
         int Fl = Flags;
         O = StackOpnd (F->V[R].Loc + Off + Pushed);
@@ -831,17 +927,25 @@ static void Bool (Node* N)
     }
     {
         int End = N8_NewLabel ();
-        Reg X = Now.X;
+        int VX, VY;
+        Reg X = Now.X, Y = Now.Y;
         CondBranch (N, 1, L);
         Op0 (I_TDC, 0, 0);
         Branch (I_BRA, End);
         Label (L);
         Imm (I_LDA, 1, 2);
         Label (End);
+        VX = Now.X.Var;                 /* (they are still there, on all ways) */
+        VY = Now.Y.Var;
         ForgetAll ();
         if (XBusy) {                    /* (an address is waiting in X: nothing has changed it) */
             Now.X = X;
         }
+        if (YBusy) {
+            Now.Y = Y;
+        }
+        Now.X.Var = VX;
+        Now.Y.Var = VY;
     }
 }
 
@@ -998,7 +1102,23 @@ static void ShiftVar (Node* N, int Need)
         TempUsed = Old;
     }
     Call (N->Op == N_SHL ? "n8shl" : N->Op == N_SHR ? "n8shr" : "n8asr");
-    Now.Y.N = 0;
+    Lose (&Now.Y);
+}
+
+static int FreeIndex (void)
+/* Can an address wait in X or Y while A is worked out? */
+{
+    return AnyVar ? !XBusy && !YBusy && !(Reserved (&Now.X) && Reserved (&Now.Y)) : !XBusy;
+}
+
+static void Busy (const Opnd* O, int On)
+{
+    if (O->Mode == AM_X) {
+        XBusy = On;
+    }
+    if (O->Mode == AM_Y) {
+        YBusy = On;
+    }
 }
 
 static void Binary (Node* N, int Need)
@@ -1007,7 +1127,7 @@ static void Binary (Node* N, int Need)
     Node* B = N->B;
     int M = Need == 1 ? 0 : 2;
     int Old = TempUsed;
-    int K, BusyHere = 0;
+    int K;
     Opnd O;
     iop_t Op;
 
@@ -1079,15 +1199,11 @@ static void Binary (Node* N, int Need)
         Op0 (I_SEC, 0, 0);
         OpO (I_ADC, &O, M);
         return;
-    } else if (Fit (B, Need)->Op == N_LOAD && Fit (B, Need)->Size >= Need && !Fit (B, Need)->Vol && !XBusy) {
-        O = Addr (Fit (B, Need)->A, 1);
-        if (O.Mode == AM_X) {
-            XBusy = BusyHere = 1;
-        }
+    } else if (Fit (B, Need)->Op == N_LOAD && Fit (B, Need)->Size >= Need && !Fit (B, Need)->Vol && FreeIndex ()) {
+        O = Addr (Fit (B, Need)->A, 2);
+        Busy (&O, 1);
         EvalA (A, Need);
-        if (BusyHere) {
-            XBusy = 0;
-        }
+        Busy (&O, 0);
     } else {
         Node* T = ToTemp (B, Need);
         EvalA (A, Need);
@@ -1336,6 +1452,9 @@ static void CutA (void)
         if (Now.A.W[I] == 2 && !IsByteValue (Now.A.T[I])) {
             Now.A.W[I] = 1;
         }
+    }
+    if (WidthOf (&Now.A)) {
+        Now.A.Var = 0;
     }
 }
 
@@ -1618,7 +1737,7 @@ static void LongRoutine (Node* N, Node* To)
             ForgetAll ();
             StorePart (To, 0);
             Op0 (I_TXA, 2, 2);
-            Now.A.N = 0;
+            Lose (&Now.A);
             StorePart (To, 2);
             return;
         }
@@ -1655,7 +1774,7 @@ static void LongRoutine (Node* N, Node* To)
     ForgetAll ();
     StorePart (To, 0);
     Op0 (I_TXA, 2, 2);
-    Now.A.N = 0;
+    Lose (&Now.A);
     StorePart (To, 2);
 }
 
@@ -1679,12 +1798,12 @@ static void EvalLong (Node* N, Node* To)
         O = Addr (N->A, 0);
         O.Vol = 1;
         OpO (I_LDA, &O, 2);
-        Now.A.N = 0;
+        Lose (&Now.A);
         StorePart (To, 0);
         O = Addr (N8_Simplify (N8_Node (N_ADD, 2, N->A, N8_Const (2, 2))), 0);
         O.Vol = 1;
         OpO (I_LDA, &O, 2);
-        Now.A.N = 0;
+        Lose (&Now.A);
         StorePart (To, 2);
         return;
     }
@@ -1835,7 +1954,7 @@ static void EvalLong (Node* N, Node* To)
                 KillReg (T->R);
                 StorePart (T, 0);
                 Op0 (I_TXA, 2, 2);
-                Now.A.N = 0;
+                Lose (&Now.A);
                 StorePart (T, 2);
             } else {
               Single:
@@ -1924,11 +2043,11 @@ static Opnd Both (Node* A, Node* B, int Need)
     if (Kind (B, Need)) {
         EvalA (A, Need);
         O = Get (B, Need);
-    } else if (P->Op == N_LOAD && P->Size >= Need && !P->Vol && !XBusy) {
-        O = Addr (P->A, 1);
-        XBusy = O.Mode == AM_X;
+    } else if (P->Op == N_LOAD && P->Size >= Need && !P->Vol && FreeIndex ()) {
+        O = Addr (P->A, 2);
+        Busy (&O, 1);
         EvalA (A, Need);
-        XBusy = 0;
+        Busy (&O, 0);
     } else {
         Node* T = ToTemp (B, Need);
         EvalA (A, Need);
@@ -1991,7 +2110,7 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
             if (Op == N_EQ) {
                 Label (Skip);
             }
-            Now.A.N = 0;
+            Lose (&Now.A);
             Flags = 0;
             Meet (&Now.X, &X);
             Meet (&Now.Y, &Y);
@@ -2016,18 +2135,25 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
 
     if (B->Op == N_CONST && B->V == 0) {
         if (Op == N_EQ || Op == N_NE) {
-            if (A->Size == 2 && !Holds (&Now.A, A, 2) && !Byte (A)) {
+            if (A->Size == 2 && !Holds (&Now.A, A, 2) && (!Byte (A) || IsRegVar (A))) {
                 /* a value that is in X or Y, or that LDX can load */
                 if (Holds (&Now.X, A, 2)) {
-                    Imm (I_CPX, 0, 0);
+                    ImmIndex (I_CPX, 0, &Now.X);
                     Branch (Op == N_EQ ? I_BEQ : I_BNE, L);
                     return;
                 }
                 if (Holds (&Now.Y, A, 2)) {
-                    Imm (I_CPY, 0, 0);
+                    ImmIndex (I_CPY, 0, &Now.Y);
                     Branch (Op == N_EQ ? I_BEQ : I_BNE, L);
                     return;
                 }
+            }
+            if (Reserved (&Now.A) && A->Op == N_AND && A->Size == 2 && A->B->Op == N_CONST && Holds (&Now.A, A->A, 2)) {
+                Ins* K = Emit0 (I_BIT, AM_IMM, A->B->V & 0xFF00 ? 2 : 0, 0);                    /* (the value stays) */
+                K->V = A->B->V;
+                Flags = 0;
+                Branch (Op == N_EQ ? I_BEQ : I_BNE, L);
+                return;
             }
             TestA (A, Byte (A) || IsByteValue (A) ? 1 : 2);
             Branch (Op == N_EQ ? I_BEQ : I_BNE, L);
@@ -2050,8 +2176,14 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
     /* bytes, not signed */
     if (Op == N_EQ || Op == N_NE || Op >= N_ULT) {
         if (B->Op == N_CONST && B->V <= 0xFF && (Byte (A) || IsByteValue (A))) {
-            if (Now.A.N == 0 && WidthOf (&Now.X) == 0 && Holds (&Now.X, A, 2)) {
-                Imm (I_CPX, B->V, 0);
+            if ((Now.A.N == 0 || IsRegVar (A)) && WidthOf (&Now.X) == 0 && Holds (&Now.X, A, 2)) {
+                ImmIndex (I_CPX, B->V, &Now.X);
+                UnsignedBranch (Op, L);
+                Flags = 0;
+                return;
+            }
+            if (IsRegVar (A) && WidthOf (&Now.Y) == 0 && Holds (&Now.Y, A, 2)) {
+                ImmIndex (I_CPY, B->V, &Now.Y);
                 UnsignedBranch (Op, L);
                 Flags = 0;
                 return;
@@ -2125,8 +2257,13 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
             B = T;
             Op = SwappedCmp (Op);
         }
-        O = Both (A, B, 2);
-        OpO (I_CMP, &O, 2);
+        if (IsRegVar (A) && Kind (B, 2) == 1 && !Holds (&Now.A, A, 2) && (Holds (&Now.X, A, 2) || Holds (&Now.Y, A, 2))) {
+            O = Get (B, 2);
+            OpO (Holds (&Now.X, A, 2) ? I_CPX : I_CPY, &O, 0);
+        } else {
+            O = Both (A, B, 2);
+            OpO (I_CMP, &O, 2);
+        }
         Flags = 0;
         Branch (Op == N_LT ? I_BMI : I_BPL, L);
         TempUsed = Old;
@@ -2215,10 +2352,37 @@ static void Routine16 (int R, Node* N)
     TempUsed = 0;
     Call (Name);
     ForgetAll ();
-    StoreReg (R, 0);
     KillReg (R);
+    StoreReg (R, 0);
     SetA (N8_Reg (F, R), N->Size == 1 ? 1 : 2);     /* (of a char only the low byte is right) */
     Flags = 0;
+}
+
+static void AssignReg (int R, Node* N)
+/* .. to a variable that lives in A, X or Y */
+{
+    const VReg* V = &F->V[R];
+    int Which = V->Loc - LOC_REG;
+    Node* Self = N8_Reg (F, R);
+    Reg* To = Which == REG_X ? &Now.X : &Now.Y;
+    Reg* Other = Which == REG_X ? &Now.Y : &Now.X;
+    long Step;
+    if (Which == REG_A) {
+        EvalA (N, N->Size == 1 ? 1 : 2);
+        KillReg (R);
+        Now.A.Var = R + 1;
+        return;
+    }
+    if (N->Op == N_EXT && N->Uns && N->A->Size == 1 && IsByteValue (Self) && Holds (To, Self, 2) && IsStep (Narrowed (N), Self, &Step) &&
+        !(Reserved (Other) && WidthOf (Other))) {                       /* (with 8 bits it wraps around as it should) */
+        DropWide (Other);
+        Steps (Which == REG_X ? I_INX : I_INY, Which == REG_X ? I_DEX : I_DEY, Step, 1);
+        Flags = 0;
+    } else {
+        LoadIndexTo (N->Size == 2 ? N : N8_Simplify (N8_Ext (N, 2, 1)), Which == REG_Y, 1);
+    }
+    KillReg (R);
+    To->Var = R + 1;
 }
 
 static void Assign (int R, Node* N)
@@ -2243,9 +2407,13 @@ static void Assign (int R, Node* N)
         Routine16 (R, N);
         return;
     }
+    if (V->Loc >= LOC_REG) {
+        AssignReg (R, N);
+        return;
+    }
     if (!V->OnStack) {
         O = StaticPlace (V->Loc, 0);
-        if (N->Op == N_CONST && N->V == 0 && !V->Phi && !Holds (&Now.A, N, 2)) {
+        if (N->Op == N_CONST && N->V == 0 && (!V->Phi || Reserved (&Now.A)) && !Holds (&Now.A, N, 2)) {
             OpO (I_STZ, &O, 2);
             KillReg (R);
             return;
@@ -2277,11 +2445,31 @@ static void Assign (int R, Node* N)
             AddTree (From, Self, 2);
             return;
         }
+        if (Reserved (&Now.A) && !Holds (&Now.A, N, 2) && XLoadable (N) && FreeIndex ()) {
+            int Y = Index (N, 2) == AM_Y;                               /* (A is taken) */
+            OpO (Y ? I_STY : I_STX, &O, 0);
+            KillReg (R);
+            AddTree (Y ? &Now.Y : &Now.X, Self, 2);
+            return;
+        }
     }
     EvalA (N, 2);
     StoreReg (R, 0);
     KillReg (R);
     AddTree (&Now.A, Self, N->Size == 1 && !Holds (&Now.A, N, 2) ? 1 : 2);      /* (of a char only the low byte is right) */
+}
+
+static int CanX (const Node* A)
+/* Can memory at the address have its index in X? (Instructions that know no other way) */
+{
+    Node* N = (Node*) A;
+    if (!Reserved (&Now.X) || A->Op == N_CONST || IsStaticAddr (A)) {
+        return 1;
+    }
+    if (A->Op == N_ADD && (IndexedOK (A) || SmallOffset (A))) {
+        N = A->A;
+    }
+    return Holds (&Now.X, N, 2);
 }
 
 static void StoreMem (Stmt* S)
@@ -2291,7 +2479,6 @@ static void StoreMem (Stmt* S)
     int Size = S->Size;
     Node* Here = N8_Node (N_LOAD, Size, A, 0);
     int M = Size;
-    int BusyHere = 0;
     long Step;
     iop_t Op = I_LABEL;
     Opnd O;
@@ -2325,7 +2512,7 @@ static void StoreMem (Stmt* S)
             }
         }
         if (Op != I_LABEL && !Holds (&Now.A, Here, Size) && !IsStackSym (A) &&
-            !(A->Op == N_ADD && IsStackSym (A->B))) {                    /* read, change, write in one instruction */
+            !(A->Op == N_ADD && IsStackSym (A->B)) && CanX (A)) {                    /* read, change, write in one instruction */
             O = Addr (A, 1);
             OpO (Op, &O, M);
             KillMem (A, Size);
@@ -2348,10 +2535,23 @@ static void StoreMem (Stmt* S)
             return;
         }
         if (V->Op == N_CONST && V->V == 0 && !IsStackSym (A) && !(A->Op == N_ADD && IsStackSym (A->B)) &&
-            !(Holds (&Now.A, V, Size) && AddrKind (A) == 1)) {
+            !(Holds (&Now.A, V, Size) && AddrKind (A) == 1) && CanX (A)) {
             O = Addr (A, 1);
             OpO (I_STZ, &O, M);
             KillMem (A, Size);
+            return;
+        }
+    }
+    if (Size == 2 && !S->Vol && AddrKind (A) == 1 && !IsZpReg (A) && !Holds (&Now.A, V, 2)) {
+        Reg* From = Holds (&Now.X, V, 2) ? &Now.X : Holds (&Now.Y, V, 2) ? &Now.Y : 0;
+        if (From == 0 && Reserved (&Now.A) && XLoadable (V) && FreeIndex ()) {
+            From = Index (V, 2) == AM_X ? &Now.X : &Now.Y;
+        }
+        if (From) {
+            O = Addr (A, 0);
+            OpO (From == &Now.X ? I_STX : I_STY, &O, 0);
+            KillMem (A, 2);
+            AddTree (From, Here, 2);
             return;
         }
     }
@@ -2359,14 +2559,10 @@ static void StoreMem (Stmt* S)
         EvalA (V, Size);
         O = Addr (A, 0);
     } else {
-        O = Addr (A, 1);
-        if (O.Mode == AM_X) {
-            XBusy = BusyHere = 1;
-        }
+        O = Addr (A, 2);
+        Busy (&O, 1);
         EvalA (V, Size);
-        if (BusyHere) {
-            XBusy = 0;
-        }
+        Busy (&O, 0);
     }
     O.Vol = S->Vol;
     OpO (I_STA, &O, M);
@@ -2471,7 +2667,8 @@ static void Return (Node* V)
                 O = StaticPlace (LOC_SCRATCH, 0);
                 if (UsesSreg (T)) {
                     Op0 (I_TAX, 2, 2);
-                    Now.A.N = Now.X.N = 0;
+                    Lose (&Now.A);
+                    Lose (&Now.X);
                     XBusy = 1;
                     EvalA (T, 2);
                     XBusy = 0;
@@ -2511,7 +2708,7 @@ static void Return (Node* V)
         return;
     }
     if (N) {
-        Now.Y.N = 0;
+        Lose (&Now.Y);
         LoadIndex (N8_Const (N, 2), 1);
         I = Emit0 (I_JMP, AM_MEM, 2, 2);
         I->Sym = Size ? "n8leave" : "n8leave0";
@@ -2629,7 +2826,7 @@ static void CallFn (Stmt* S)
                 EvalA (L, 2);
                 XBusy = 0;
                 OpO (I_STX, &O, 0);
-                Now.X.N = 0;
+                Lose (&Now.X);
                 TempUsed = Old;
                 Op0 (I_XBA, 0, 0);
                 Op0 (I_TAX, 1, 1);
@@ -2769,6 +2966,7 @@ static void Cases (const Case* C, int N, int Default, int Tested, int IsByte)
         Branch (I_BCS, Default);
         Acc (I_ASL, 2);
         Op0 (I_TAX, 2, 2);
+        Lose (&Now.X);
         Emit0 (I_JMPX, AM_NONE, 0, 2)->L = T;
         Label (T);
         for (I = 0; Span > 0; ++Low, --Span) {
@@ -2836,7 +3034,7 @@ static void Switch (Stmt* S)
             EvalA (A, 2);
         }
         Cases (C, S->Count, S->L, S->Count && C[0].V == 0, IsByte);
-        Now.A.N = 0;
+        Lose (&Now.A);
     }
     xfree (C);
 }
@@ -2973,6 +3171,88 @@ static void Entry (void)
     Flags = 0;
 }
 
+static void RegVars (void)
+/* Which variables living in A, X, Y are alive where? */
+{
+    int B, I, J, R;
+    int Count = F->StCount + 2;
+    unsigned* Live;
+    AnyVar = 0;
+    for (R = 0; R < 3; ++R) {
+        LiveVar[R] = xrealloc (LiveVar[R], Count * sizeof (int));
+        OutVar[R] = xrealloc (OutVar[R], Count * sizeof (int));
+        memset (LiveVar[R], 0, Count * sizeof (int));
+        memset (OutVar[R], 0, Count * sizeof (int));
+        Keep[R] = 0;
+    }
+    for (I = 0; I < F->VCount; ++I) {
+        AnyVar |= F->V[I].Loc >= LOC_REG;
+    }
+    if (!AnyVar) {
+        return;
+    }
+    N8_Liveness (F);
+    Live = xmalloc (((F->VCount + 31) / 32 + 1) * 4);
+    for (B = 0; B < N8_BlockCount; ++B) {
+        const Block* K = &N8_Blocks[B];
+        memcpy (Live, K->Out, ((F->VCount + 31) / 32 + 1) * 4);
+        for (I = K->End - 1; I >= K->First; --I) {
+            const Stmt* S = F->St[I];
+            for (J = 0; J < F->VCount; ++J) {
+                if (F->V[J].Loc >= LOC_REG && BIT_GET (Live, J)) {
+                    OutVar[F->V[J].Loc - LOC_REG][I] = J + 1;
+                }
+            }
+            if (S->R >= 0) {
+                BIT_CLR (Live, S->R);
+            }
+            N8_StNoteUses (S, Live, 0);
+            for (J = 0; J < F->VCount; ++J) {
+                if (F->V[J].Loc >= LOC_REG && BIT_GET (Live, J)) {
+                    LiveVar[F->V[J].Loc - LOC_REG][I] = J + 1;
+                }
+            }
+        }
+    }
+    xfree (Live);
+}
+
+static void SetVars (int I)
+/* The variables living in the registers are there before the statement, whatever way led to it */
+{
+    Reg* R[3];
+    int K;
+    R[0] = &Now.A;
+    R[1] = &Now.X;
+    R[2] = &Now.Y;
+    for (K = 0; K < 3; ++K) {
+        if (LiveVar[K][I]) {
+            R[K]->Var = LiveVar[K][I];
+        }
+    }
+}
+
+static void KeepVars (int I)
+/* Which ones must the statement not touch? */
+{
+    int K;
+    for (K = 0; K < 3; ++K) {
+        Keep[K] = OutVar[K][I];
+        if (LiveVar[K][I] && N8_StUses (F->St[I], LiveVar[K][I] - 1)) {
+            Keep[K] = LiveVar[K][I];
+        }
+    }
+}
+
+static void CheckVars (int I)
+/* Are those there that are needed behind the statement? */
+{
+    if ((OutVar[0][I] && Now.A.Var != OutVar[0][I]) || (OutVar[1][I] && Now.X.Var != OutVar[1][I]) ||
+        (OutVar[2][I] && Now.Y.Var != OutVar[2][I])) {
+        Failed = 1;
+    }
+}
+
 int N8_Select (Fn* Func, int Bytes)
 {
     int I, J;
@@ -2999,12 +3279,25 @@ int N8_Select (Fn* Func, int Bytes)
             LStates[S->L & 0xFFFF].Seen = 0;
         }
     }
-    TempUsed = XBusy = Pushed = Failed = 0;
+    TempUsed = XBusy = YBusy = Pushed = Failed = 0;
     LastIdx = 0;
+    RegVars ();
+    for (I = 0; I < 3; ++I) {
+        Keep[I] = LiveVar[I][0];
+    }
     Entry ();
-    for (I = 0; I < F->StCount; ++I) {
+    for (I = 0; I < 3; ++I) {
+        int V = F->StCount ? LiveVar[I][0] : 0;
+        const Reg* R = I == REG_A ? &Now.A : I == REG_X ? &Now.X : &Now.Y;
+        if (V && F->V[V - 1].Param && R->Var != V) {
+            return 0;
+        }
+    }
+    SetVars (0);
+    for (I = 0; I < F->StCount && !Failed; ++I) {
         Stmt* S = F->St[I];
         TempUsed = 0;
+        KeepVars (I);
         switch (S->Op) {
             case S_LABEL: {
                 LState* L = &LStates[S->L & 0xFFFF];
@@ -3019,6 +3312,7 @@ int N8_Select (Fn* Func, int Bytes)
                 } else {
                     ForgetAll ();
                 }
+                SetVars (I);
                 break; }
             case S_ASSIGN:  Assign (S->R, S->A); break;
             case S_STORE:   StoreMem (S); break;
@@ -3055,9 +3349,7 @@ int N8_Select (Fn* Func, int Bytes)
             default:
                 break;
         }
-        if (Failed) {
-            return 0;
-        }
+        CheckVars (I);
     }
-    return 1;
+    return !Failed;
 }

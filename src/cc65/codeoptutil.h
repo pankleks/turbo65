@@ -176,6 +176,11 @@ void PrepairLoadRegInfoForArgCheck (CodeSeg* S, LoadRegInfo* LRI, CodeEntry* E);
 /* Set the load src flags and remember to check for load src change if necessary */
 
 void SetIfOperandSrcAffected (LoadInfo* LLI, CodeEntry* E);
+
+void SetIfOperandSrcOverwritten (LoadInfo* LI, const CodeEntry* E);
+/* Before the push: what was loaded from a memory location that E may write to
+** can't be loaded from there again.
+*/
 /* Check and flag operand src that may be affected */
 
 void SetIfOperandLoadUnremovable (LoadInfo* LI, unsigned Used);

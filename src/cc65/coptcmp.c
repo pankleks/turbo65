@@ -72,6 +72,17 @@ static int IsImmCmp16 (CodeEntry** L)
 
 
 
+static int IsZeroCmp16 (CodeEntry** L)
+/* Check if the instructions at L (IsImmCmp16 is true for them) tell a zero from
+** all other values: with "bne L2, cmp, beq L2" both ways have such values.
+*/
+{
+    return (L[3]->Info & OF_FBRA) != 0 && L[0]->Num == 0 && L[2]->Num == 0 &&
+           (L[1]->JumpTo->Owner == L[3] || L[3]->OPC == OP65_BNE || L[3]->OPC == OP65_JNE);
+}
+
+
+
 static int GetCmpRegVal (const CodeEntry* E)
 /* Return the register value for an immediate compare */
 {
@@ -122,7 +133,8 @@ unsigned OptCmp1 (CodeSeg* S)
             L[1]->OPC == OP65_STX               &&
             strcmp (L[1]->Arg, "tmp1") == 0     &&
             L[2]->OPC == OP65_ORA               &&
-            strcmp (L[2]->Arg, "tmp1") == 0) {
+            strcmp (L[2]->Arg, "tmp1") == 0     &&
+            !RegXUsed (S, I+3)) {
 
             CodeEntry* X;
 
@@ -278,21 +290,11 @@ unsigned OptCmp3 (CodeSeg* S)
                 ** do some more checks if the carry isn't used later, since
                 ** the compare does set the carry, but the load does not.
                 */
-                CodeEntry* E;
-                CodeEntry* N;
-                if ((E = CS_GetNextEntry (S, I+2)) != 0         &&
-                    L[2]->JumpTo != 0                           &&
-                    (N = L[2]->JumpTo->Owner) != 0              &&
-                    N->OPC != OP65_BCC                          &&
-                    N->OPC != OP65_BCS                          &&
-                    N->OPC != OP65_JCC                          &&
-                    N->OPC != OP65_JCS                          &&
-                    (N->OPC != OP65_JSR                 ||
-                    FindBoolCmpCond (N->Arg) == CMP_INV)) {
+                if ((GetRegInfo (S, I+2, PSTATE_C) & PSTATE_C) == 0) {
 
                     /* The following insn branches on the condition of a load,
-                    ** and there's no use of the carry flag in sight, so the
-                    ** compare instruction can be removed.
+                    ** and there's no use of the carry flag on both ways, so
+                    ** the compare instruction can be removed.
                     */
                     Delete = 1;
                 }
@@ -356,7 +358,7 @@ unsigned OptCmp4 (CodeSeg* S)
             IsImmCmp16 (L+1)                 &&
             !RegAXUsed (S, I+6)) {
 
-            if ((L[4]->Info & OF_FBRA) != 0 && L[1]->Num == 0 && L[3]->Num == 0) {
+            if (IsZeroCmp16 (L+1)) {
                 /* The value is zero, we may use the simple code version. */
                 CE_ReplaceOPC (L[0], OP65_ORA);
                 CS_DelEntries (S, I+2, 3);
@@ -424,7 +426,7 @@ unsigned OptCmp5 (CodeSeg* S)
             CE_IsCallTo (L[1], "ldaxysp")   &&
             IsImmCmp16 (L+2)) {
 
-            if ((L[5]->Info & OF_FBRA) != 0 && L[2]->Num == 0 && L[4]->Num == 0) {
+            if (IsZeroCmp16 (L+2) && !RegAXUsed (S, I+5)) {
 
                 CodeEntry* X;
                 char Buf[20];
@@ -451,6 +453,14 @@ unsigned OptCmp5 (CodeSeg* S)
 
                 CS_DelEntries (S, I+5, 3);   /* cpx/bne/cmp */
                 CS_DelEntry (S, I);          /* ldy */
+
+            } else if (RegXUsed (S, I+5) ||
+                       (L[3]->JumpTo->Owner != L[5] &&
+                        RegAXUsed (S, CS_GetEntryIndex (S, L[3]->JumpTo->Owner)))) {
+
+                /* The value is still needed in A and X */
+                ++I;
+                continue;
 
             } else {
 
@@ -571,7 +581,7 @@ unsigned OptCmp7 (CodeSeg* S)
             !CE_HasLabel (L[0])                         &&
             (L[1]->Info & OF_FBRA) != 0                 &&
             !CE_HasLabel (L[1])                         &&
-            !RegAUsed (S, I+3)) {
+            !RegAUsed (S, I+2)) {               /* On both ways */
 
             /* Remove the txa */
             CS_DelEntry (S, I+1);
@@ -588,6 +598,20 @@ unsigned OptCmp7 (CodeSeg* S)
 
     /* Return the number of changes made */
     return Changes;
+}
+
+
+
+static int UsesCompare (CodeSeg* S, CodeEntry* E)
+/* Return true if the insn relies on the flags of a comparison before it: a
+** boolean transformer, or an operation with the carry (OptJumpTarget2 lets a
+** branch skip a clc or sec), or anything later that needs the carry.
+*/
+{
+    return E->OPC == OP65_ADC || E->OPC == OP65_SBC ||
+           E->OPC == OP65_ROL || E->OPC == OP65_ROR ||
+           (E->OPC == OP65_JSR && FindBoolCmpCond (E->Arg) != CMP_INV) ||
+           (GetRegInfo (S, CS_GetEntryIndex (S, E), PSTATE_C) & PSTATE_C) != 0;
 }
 
 
@@ -640,7 +664,8 @@ unsigned OptCmp8 (CodeSeg* S)
                         break;
 
                     case BC_MI:
-                        Cond = ((signed char)RegVal) < ((signed char)E->Num);
+                        /* N is bit 7 of the difference */
+                        Cond = ((RegVal - E->Num) & 0x80) != 0;
                         break;
 
                     case BC_NE:
@@ -648,7 +673,7 @@ unsigned OptCmp8 (CodeSeg* S)
                         break;
 
                     case BC_PL:
-                        Cond = ((signed char)RegVal) >= ((signed char)E->Num);
+                        Cond = ((RegVal - E->Num) & 0x80) == 0;
                         break;
 
                     case BC_VC:
@@ -682,14 +707,12 @@ unsigned OptCmp8 (CodeSeg* S)
                     ** shared branch operation. This prevents the unsafe
                     ** removal of the compare for known problem cases.
                     */
-                    if (
-                        /* Jump to branch that relies on the comparison. */
-                        (L->Owner->Info & (OF_CBRA | OF_ZBRA)) ||
-                        /* Jump to boolean transformer that relies on the comparison. */
-                        (L->Owner->OPC == OP65_JSR &&
-                         (FindBoolCmpCond (L->Owner->Arg)) != CMP_INV)
-                       )
-                    {
+                    if (L == 0) {
+                        /* Jump to something outside of the function */
+                        ++Changes;
+                        break;
+                    }
+                    if ((L->Owner->Info & (OF_CBRA | OF_ZBRA)) != 0 || UsesCompare (S, L->Owner)) {
                         ++ProtectCompare;
                     }
                 }
@@ -697,6 +720,11 @@ unsigned OptCmp8 (CodeSeg* S)
                 /* Remember, we had changes */
                 ++JumpsChanged;
                 ++Changes;
+            }
+
+            /* The code that follows may use the flags, too */
+            if (N != 0 && UsesCompare (S, N)) {
+                ++ProtectCompare;
             }
 
             /* Delete the original compare, if safe to do so. */
@@ -713,6 +741,62 @@ NextEntry:
 
     /* Return the number of changes made */
     return Changes;
+}
+
+
+
+static int CarryUsed (CodeSeg* S, unsigned I, unsigned Depth)
+/* May the carry be used from the insn with index I on? Not more than Depth
+** jumps are followed.
+*/
+{
+    while (I < CS_GetEntryCount (S)) {
+        const CodeEntry* E = CS_GetEntry (S, I);
+        switch (E->OPC) {
+            case OP65_CLC:
+            case OP65_SEC:
+            case OP65_CMP:
+            case OP65_CPX:
+            case OP65_CPY:
+            case OP65_ASL:
+            case OP65_LSR:
+            case OP65_RTS:
+                return 0;
+            case OP65_JMP:
+            case OP65_BRA:
+                if (E->JumpTo == 0) {
+                    return 0;           /* Another function */
+                }
+                if (Depth-- == 0) {
+                    return 1;           /* Perhaps */
+                }
+                I = CS_GetEntryIndex (S, E->JumpTo->Owner);
+                continue;
+            case OP65_JSR:
+                /* Functions don't expect anything in the carry, but those that
+                ** make a value from the flags do.
+                */
+                return strncmp (E->Arg, "bool", 4) == 0;
+            case OP65_ADC:
+            case OP65_SBC:
+            case OP65_ROL:
+            case OP65_ROR:
+            case OP65_PHP:
+            case OP65_BCC:
+            case OP65_BCS:
+            case OP65_JCC:
+            case OP65_JCS:
+                return 1;
+            default:
+                if ((E->Info & OF_BRA) != 0 && E->JumpTo != 0 &&
+                    (Depth-- == 0 || CarryUsed (S, CS_GetEntryIndex (S, E->JumpTo->Owner), Depth))) {
+                    return 1;
+                }
+                break;
+        }
+        ++I;
+    }
+    return 0;
 }
 
 
@@ -760,7 +844,10 @@ unsigned OptCmp9 (CodeSeg* S)
              L[4]->OPC == OP65_JCC              ||
              L[4]->OPC == OP65_JCS)                     &&
             !CE_HasLabel (L[4])                         &&
-            !RegAUsed (S, I+4)) {
+            !RegAUsed (S, I+4)                          &&
+            !CarryUsed (S, I+5, 6)                         &&
+            (L[4]->JumpTo == 0 ||
+             !CarryUsed (S, CS_GetEntryIndex (S, L[4]->JumpTo->Owner), 6))) {
 
             /* Replace the branch condition */
             switch (GetBranchCond (L[4]->OPC)) {

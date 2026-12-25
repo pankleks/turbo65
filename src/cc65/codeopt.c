@@ -799,6 +799,12 @@ static unsigned RunOptGroup3 (CodeSeg* S)
     do {
         C = 0;
 
+        /* The optimizers of stack operations go from the push to the operation
+        ** line by line, code that is never reached would mislead them.
+        */
+        C += RunOptFunc (S, &DOptDeadJumps, 1);
+        C += RunOptFunc (S, &DOptDeadCode, 1);
+
         C += RunOptFunc (S, &DOptNegAX1, 1);
         C += RunOptFunc (S, &DOptNegAX2, 1);
         C += RunOptFunc (S, &DOptBZero, 1);
@@ -840,6 +846,7 @@ static unsigned RunOptGroup3 (CodeSeg* S)
         C += RunOptFunc (S, &DOptRTSJumps1, 1);
         C += RunOptFunc (S, &DOptCmp6, 1);          /* After OptRTSJumps1 */
         C += RunOptFunc (S, &DOptBoolCmp, 1);
+        C += RunOptFunc (S, &DOptDeadCode, 1);
         C += RunOptFunc (S, &DOptStackICmp1, 1);    /* After OptBoolCmp */
         C += RunOptFunc (S, &DOptBoolTrans, 1);
         C += RunOptFunc (S, &DOptBNegA2, 1);        /* After OptCondBranch's */
@@ -1003,7 +1010,7 @@ static unsigned RunOptGroup7 (CodeSeg* S)
     Changes += RunOptFunc (S, &DOptPtrLoad20, 1);
 
     /* Adjust branch distances */
-    Changes += RunOptFunc (S, &DOptBranchDist, 3);
+    Changes += RunOptFunc (S, &DOptBranchDist, 10);
 
     /* Replace conditional branches to RTS */
     C = RunOptFunc (S, &DOptRTSJumps2, 1);
@@ -1017,7 +1024,7 @@ static unsigned RunOptGroup7 (CodeSeg* S)
 
     /* Adjust branch distances again, since the previous step may change code
        between branches */
-    C += RunOptFunc (S, &DOptBranchDist, 3);
+    C += RunOptFunc (S, &DOptBranchDist, 10);
 
     /* Re-optimize inc/decsp that may now be grouped */
     C += RunOptFunc (S, &DOptStackPtrOps, 5);

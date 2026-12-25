@@ -175,12 +175,16 @@ unsigned OptBranchDist (CodeSeg* S)
 
         } else if ((CPUIsets[CPU] & (CPU_ISET_65SC02 |CPU_ISET_6502DTV)) != 0 &&
                    (E->Info & OF_UBRA) != 0               &&
-                   E->JumpTo != 0                         &&
-                   IsShortDist (GetBranchDist (S, I, E->JumpTo->Owner))) {
+                   E->JumpTo != 0) {
 
-            /* The jump is short and may be replaced by a BRA on the 65C02 CPU */
-            CE_ReplaceOPC (E, OP65_BRA);
-            ++Changes;
+            /* The jump is short and may be replaced by a BRA on the 65C02 CPU.
+            ** Code that became longer since then may need the JMP back.
+            */
+            opc_t OPC = IsShortDist (GetBranchDist (S, I, E->JumpTo->Owner)) ? OP65_BRA : OP65_JMP;
+            if (E->OPC != OPC) {
+                CE_ReplaceOPC (E, OPC);
+                ++Changes;
+            }
         }
 
         /* Next entry */

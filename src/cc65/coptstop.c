@@ -1549,9 +1549,10 @@ static unsigned Opt_a_tosicmp (StackOpData* D)
         /* Store LHS in ZP and reload it before op */
         X = NewCodeEntry (OP65_STA, AM65_ZP, D->ZPLo, 0, D->PushEntry->LI);
         InsertEntry (D, X, D->PushIndex + 1);
-        X = NewCodeEntry (OP65_LDA, AM65_ZP, D->ZPLo, 0, D->PushEntry->LI);
-        InsertEntry (D, X, D->OpIndex);
 
+        /* All other insns follow the op, since that may have a label: insns
+        ** before it would be skipped by a jump to it.
+        */
         D->IP = D->OpIndex + 1;
 
         /* ### Note: This should be updated to follow the common
@@ -1560,23 +1561,20 @@ static unsigned Opt_a_tosicmp (StackOpData* D)
         if (!RegIsDirectLoaded (&D->Rhs.A)) {
             /* RHS src is not directly comparable */
             X = NewCodeEntry (OP65_STA, AM65_ZP, D->ZPHi, 0, D->OpEntry->LI);
-            InsertEntry (D, X, D->Rhs.A.ChgIndex + 1);
-            /* RHS insertion may have moved the OpIndex, recalculate insertion point to prevent label migration. */
-            D->IP = D->OpIndex + 1;
+            InsertEntry (D, X, D->IP++);
+            X = NewCodeEntry (OP65_LDA, AM65_ZP, D->ZPLo, 0, D->PushEntry->LI);
+            InsertEntry (D, X, D->IP++);
 
             /* Cmp with stored RHS */
             X = NewCodeEntry (OP65_CMP, AM65_ZP, D->ZPHi, 0, D->OpEntry->LI);
             InsertEntry (D, X, D->IP++);
         } else {
+            X = NewCodeEntry (OP65_LDA, AM65_ZP, D->ZPLo, 0, D->PushEntry->LI);
+            InsertEntry (D, X, D->IP++);
+
             if ((D->Rhs.A.Flags & LI_RELOAD_Y) == 0) {
-                /* ### Bug to come: This CMP uses AM65_ZP addressing mode instead
-                **  of D->Rhs.A.LoadEntry->AM. It is subtle. Assembly formatter
-                **  will not care, but other optimizers can bug because the stated
-                **  mode is incorrect. Most likely, the line was copied from
-                **  above and addressing mode never fixed.
-                */
                 /* Cmp directly with RHS src */
-                X = NewCodeEntry (OP65_CMP, AM65_ZP, D->Rhs.A.LoadEntry->Arg, 0, D->OpEntry->LI);
+                X = NewCodeEntry (OP65_CMP, D->Rhs.A.LoadEntry->AM, D->Rhs.A.LoadEntry->Arg, 0, D->OpEntry->LI);
                 InsertEntry (D, X, D->IP++);
             } else {
                 /* ldy #offs */
@@ -1810,6 +1808,43 @@ static int PreCondOk (StackOpData* D)
 **  and cannot back out.
 */
 
+static unsigned TrackSharedLoads (LoadInfo* LI, CodeSeg* S, int I)
+/* TrackLoads for the entry I. When it uses a register whose load another
+** register got its value from, too (tax, ldaxysp), the load must stay, even if
+** the first register is overwritten later. Return the used registers.
+*/
+{
+    const int A = LI->A.LoadIndex, X = LI->X.LoadIndex, Y = LI->Y.LoadIndex;
+    unsigned Used = TrackLoads (LI, S, I);
+    LoadRegInfo* const Regs[] = { &LI->A, &LI->X, &LI->Y };
+    unsigned K;
+    for (K = 0; K < sizeof (Regs) / sizeof (Regs[0]); ++K) {
+        const int L = Regs[K]->LoadIndex;
+        if (L >= 0 && (((Used & REG_A) != 0 && L == A) ||
+                       ((Used & REG_X) != 0 && L == X) ||
+                       ((Used & REG_Y) != 0 && L == Y))) {
+            Regs[K]->Flags |= LI_DONT_REMOVE;
+        }
+    }
+    return Used;
+}
+
+
+
+static void KeepVolatileLoad (LoadRegInfo* LRI)
+/* A register of the hardware or a volatile object whose load stays: its value
+** is taken from the register, not from the object.
+*/
+{
+    const CodeEntry* E = LRI->LoadEntry;
+    if (E != 0 && (LRI->Flags & LI_DONT_REMOVE) != 0 &&
+        ((E->Flags & CEF_VOLATILE) != 0 || (E->AM == AM65_ABS && CE_HasNumArg (E)))) {
+        LRI->Flags &= ~(LI_DIRECT | LI_RELOAD_Y);
+    }
+}
+
+
+
 static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
 /* Optimize operations that take operands via the stack */
 {
@@ -1819,6 +1854,7 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
     int             OldEntryCount;      /* Old number of entries */
     unsigned        Used;               /* What registers would be used */
     unsigned        PushedRegs = 0;     /* Track if the same regs are used after the push */
+    int             HasLabel = 0;       /* A label between push and op */
     int             RhsAChgIndex;       /* Track if rhs is changed more than once */
     int             RhsXChgIndex;       /* Track if rhs is changed more than once */
 
@@ -1883,6 +1919,7 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
 
                     /* The Lhs regs are also used as the default Rhs until changed */
                     PushedRegs = REG_AXY;
+                    HasLabel = 0;
                     CopyLoadInfo (&Data.Rhs, &Data.Lhs);
 
                     Data.PushIndex = I;
@@ -1890,7 +1927,13 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
                     State = FoundPush;
                 } else {
                     /* Track load insns */
-                    Used = TrackLoads (&Data.Lhs, S, I);
+                    SetIfOperandSrcOverwritten (&Data.Lhs, E);
+                    Used = TrackSharedLoads (&Data.Lhs, S, I);
+                    /* A branch also uses what is needed at its target */
+                    if (E->JumpTo != 0 && (E->Info & OF_BRA) != 0) {
+                        Used |= GetRegInfo (S, CS_GetEntryIndex (S, E->JumpTo->Owner),
+                                            REG_AXY) & REG_AXY;
+                    }
                     Data.UsedRegs &= ~E->Chg;
                     Data.UsedRegs |= Used;
                 }
@@ -1905,6 +1948,13 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
                     /* Currently we don't track across branches.
                     ** Treat this as a change to all regs.
                     */
+                    HasLabel = 1;
+                    /* A or X changed before: what comes now is one more
+                    ** change (see below).
+                    */
+                    if ((PushedRegs & REG_AX) != REG_AX) {
+                        Data.RhsMultiChg = 1;
+                    }
                     ClearLoadInfo (&Data.Rhs);
                     Data.Rhs.A.ChgIndex = I;
                     Data.Rhs.X.ChgIndex = I;
@@ -1918,6 +1968,16 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
                     if (Data.OptFunc) {
                         /* Disallow removing Rhs loads if the registers are used */
                         SetIfOperandLoadUnremovable (&Data.Rhs, Data.UsedRegs);
+
+                        /* Behind a label the Rhs is unknown. On some way it may
+                        ** still be what the Lhs loads.
+                        */
+                        if (HasLabel) {
+                            SetIfOperandLoadUnremovable (
+                                &Data.Lhs,
+                                GetRegInfo (S, Data.PushIndex + 1, REG_AXY) & REG_AXY
+                            );
+                        }
 
                         /* Remember the op index and go on */
                         Data.OpIndex = I;
@@ -1964,7 +2024,7 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
                 SetIfOperandSrcAffected (&Data.Lhs, E);
 
                 /* Track register usage */
-                Used = TrackLoads (&Data.Rhs, S, I);
+                Used = TrackSharedLoads (&Data.Rhs, S, I);
 
                 Data.ZPUsage   |= (E->Use | E->Chg);
                 /* The changes could depend on the use */
@@ -2026,6 +2086,12 @@ static unsigned OptStackOps (CodeSeg* S, const OptFuncDesc FuncTable[])
                 ** others' loads. In either case, it is unsafe to remove them.
                 */
                 SetUnremovableIfUsedByOther (&Data.Lhs, &Data.Rhs);
+
+                /* A volatile object must not be loaded once more */
+                KeepVolatileLoad (&Data.Lhs.A);
+                KeepVolatileLoad (&Data.Lhs.X);
+                KeepVolatileLoad (&Data.Rhs.A);
+                KeepVolatileLoad (&Data.Rhs.X);
 
                 /* Flag entries that can't be removed */
                 SetDontRemoveEntryFlags (&Data);

@@ -319,7 +319,7 @@ unsigned OptShift2 (CodeSeg* S)
 **      cmp     #$80
 **      ror     a
 **
-** if X is zero on entry and not used later.
+** if X is zero on entry and not used later, and no one else jumps to L.
 ** If the sequence is followed immediately by another
 **
 **      jsr     asraxN
@@ -351,11 +351,14 @@ unsigned OptShift2 (CodeSeg* S)
             L[1]->OPC == OP65_DEX                                       &&
             L[0]->JumpTo->Owner == L[2]                                 &&
             !CS_RangeHasLabel (S, I, 2)                                 &&
+            CE_GetLabelCount (L[2]) == 1                                &&
+            CL_GetRefCount (L[0]->JumpTo) == 1                          &&
             L[2]->OPC == OP65_JSR                                       &&
             SHIFT_TYPE (Shift = GetShift (L[2]->Arg)) == SHIFT_TYPE_ASR &&
             (Count = SHIFT_COUNT (Shift)) > 0) {
 
             if (L[3]->OPC == OP65_JSR                                           &&
+                !CE_HasLabel (L[3])                                             &&
                 SHIFT_TYPE (Shift = GetShift (L[3]->Arg)) == SHIFT_TYPE_ASR     &&
                 (Count2 = SHIFT_COUNT (Shift)) > 0) {
 

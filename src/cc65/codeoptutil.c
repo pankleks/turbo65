@@ -136,7 +136,7 @@ void AdjustLoadRegInfo (LoadRegInfo* LRI, int Index, int Change)
             LRI->LoadEntry = 0;
         }
         if (Index < LRI->LoadYIndex) {
-            --LRI->LoadIndex;
+            --LRI->LoadYIndex;
         } else if (Index == LRI->LoadYIndex) {
             /* Has been removed */
             LRI->LoadYIndex = -1;
@@ -492,6 +492,86 @@ void SetIfOperandSrcAffected (LoadInfo* LLI, CodeEntry* E)
 
 
 
+static int Overwritten (const LoadRegInfo* LRI, const CodeEntry* E)
+/* Check if E may write to the memory location that was loaded */
+{
+    int First = -1;
+    int Last  = -1;
+
+    if ((LRI->Flags & (LI_SP | LI_CHECK_ARG)) == 0) {
+        /* Not loaded from memory */
+        return 0;
+    }
+
+    if (E->OPC == OP65_JSR) {
+        unsigned Use, Chg;
+        if (GetFuncInfo (E->Arg, &Use, &Chg) != FNCLS_BUILTIN) {
+            return 1;
+        }
+        if (strncmp (E->Arg, "sta", 3) != 0 && strncmp (E->Arg, "ste", 3) != 0) {
+            /* Doesn't store, or changes a and x as well */
+            return 0;
+        }
+        if ((Chg & (SLV_TOP | SLV_IND)) == 0) {
+            /* Stores through a pointer */
+            return 1;
+        }
+        if ((LRI->Flags & LI_SP) == 0) {
+            return 0;
+        }
+        /* staxysp stores to Y and Y+1, steaxysp to Y ... Y+3 */
+        if ((Chg & SLV_TOP) != 0) {
+            First = 0;
+        } else if (RegValIsKnown (E->RI->In.RegY)) {
+            First = E->RI->In.RegY;
+        }
+        if (First >= 0) {
+            Last = First + (E->Arg[2] == 'e' ? 3 : 1);
+        }
+    } else {
+        if ((E->Info & OF_WRITE) == 0) {
+            return 0;
+        }
+        if (E->AM == AM65_ZP_INDY && strcmp (E->Arg, "c_sp") == 0 &&
+            (LRI->Flags & LI_SP) != 0) {
+            if (RegValIsKnown (E->RI->In.RegY)) {
+                First = Last = E->RI->In.RegY;
+            }
+        } else if ((LRI->Flags & LI_CHECK_ARG) != 0) {
+            return (Affected ((LoadRegInfo*) LRI, E) & LI_SRC_CHG) != 0;
+        } else {
+            /* Loaded by ldaxysp: the stack may be changed through a pointer */
+            return E->AM != AM65_ABS && E->AM != AM65_ZP && E->AM != AM65_ABSX && E->AM != AM65_ABSY;
+        }
+    }
+
+    /* Both on the stack */
+    return Last < 0 || (LRI->Flags & LI_RELOAD_Y) == 0 ||
+           ((int) LRI->Offs >= First && (int) LRI->Offs <= Last);
+}
+
+
+
+void SetIfOperandSrcOverwritten (LoadInfo* LI, const CodeEntry* E)
+/* Before the push: what was loaded from a memory location that E may write to
+** can't be loaded from there again.
+*/
+{
+    LoadRegInfo* LRI[3];
+    int I;
+    LRI[0] = &LI->A;
+    LRI[1] = &LI->X;
+    LRI[2] = &LI->Y;
+    for (I = 0; I < 3; ++I) {
+        if (Overwritten (LRI[I], E)) {
+            LRI[I]->Flags &= ~LI_DIRECT;
+            LRI[I]->Flags |= LI_SRC_CHG;
+        }
+    }
+}
+
+
+
 void SetIfOperandLoadUnremovable (LoadInfo* LI, unsigned Used)
 /* Check and flag operand load that may be unremovable */
 {
@@ -710,7 +790,11 @@ unsigned int TrackLoads (LoadInfo* LI, CodeSeg* S, int I)
 
     } else if (CE_IsCallTo (E, "ldaxysp") && RegValIsKnown (E->RI->In.RegY)) {
 
-        /* Both registers set, Y changed */
+        /* Both registers set, Y changed. (No Y load to remember: its value is
+        ** known. That of an earlier load of A or X is none of ours.)
+        */
+        LI->A.LoadYIndex = LI->X.LoadYIndex = -1;
+        LI->A.LoadYEntry = LI->X.LoadYEntry = 0;
         LI->A.LoadIndex = I;
         LI->A.ChgIndex  = I;
         LI->A.Flags     = (LI_LOAD_INSN | LI_DIRECT | LI_RELOAD_Y | LI_SP);
@@ -729,6 +813,24 @@ unsigned int TrackLoads (LoadInfo* LI, CodeSeg* S, int I)
         HonourUseAndChg (&LI->A, REG_A, E, I);
         HonourUseAndChg (&LI->X, REG_X, E, I);
         HonourUseAndChg (&LI->Y, REG_Y, E, I);
+
+        /* If the stack pointer changes, the offsets of what was loaded from
+        ** the stack are no longer right.
+        */
+        if ((E->Chg & REG_SP) != 0) {
+            if ((LI->A.Flags & LI_SP) != 0) {
+                ClearLoadRegInfo (&LI->A);
+                LI->A.ChgIndex = I;
+            }
+            if ((LI->X.Flags & LI_SP) != 0) {
+                ClearLoadRegInfo (&LI->X);
+                LI->X.ChgIndex = I;
+            }
+            if ((LI->Y.Flags & LI_SP) != 0) {
+                ClearLoadRegInfo (&LI->Y);
+                LI->Y.ChgIndex = I;
+            }
+        }
     }
 
     return Used;
@@ -930,6 +1032,8 @@ void AdjustStackOffset (StackOpData* D, unsigned Offs)
                 const char* Arg = MakeHexArg (E->RI->In.RegY - Offs);
                 CodeEntry* X = NewCodeEntry (OP65_LDY, AM65_IMM, Arg, 0, E->LI);
                 InsertEntry (D, X, I++);
+                /* Jumps to the stack access need the load, too */
+                CS_MoveLabels (D->Code, E, X);
             }
 
             /* If we need the value of Y later, be sure to reload it */
@@ -937,10 +1041,14 @@ void AdjustStackOffset (StackOpData* D, unsigned Offs)
             R = GetRegInfo (D->Code, I + 1, R) & R;
             if ((R & REG_Y) != 0) {
                 const char* Arg = MakeHexArg (E->RI->In.RegY);
-                if ((R & PSTATE_ZN) != 0 && (R & ~(REG_Y | PSTATE_ZN)) == 0) {
+                if ((R & PSTATE_ZN) != 0) {     /* The load would change them */
                     CodeEntry* N;
                     if ((N = CS_GetNextEntry (D->Code, I)) != 0 &&
-                        ((N->Info & OF_ZBRA) != 0) && N->JumpTo != 0) {
+                        ((N->Info & OF_ZBRA) != 0) && N->JumpTo != 0 &&
+                        /* The flags aren't needed behind the branch, too */
+                        (GetRegInfo (D->Code, I + 2, PSTATE_ZN) & PSTATE_ZN) == 0 &&
+                        (GetRegInfo (D->Code, CS_GetEntryIndex (D->Code, N->JumpTo->Owner),
+                                     PSTATE_ZN) & PSTATE_ZN) == 0) {
                         /* The Y register is used but the load instruction loads A
                         ** and is followed by a branch that evaluates the zero flag.
                         ** This means that we cannot just insert the load insn
@@ -979,7 +1087,7 @@ void AdjustStackOffset (StackOpData* D, unsigned Offs)
                         /* This could be suboptimal but it will always work (unless stack overflows) */
                         CodeEntry* X = NewCodeEntry (OP65_PHP, AM65_IMP, 0, 0, E->LI);
                         InsertEntry (D, X, I+1);
-                        X = NewCodeEntry (OP65_LDY, AM65_IMM, 0, 0, E->LI);
+                        X = NewCodeEntry (OP65_LDY, AM65_IMM, Arg, 0, E->LI);
                         InsertEntry (D, X, I+2);
                         X = NewCodeEntry (OP65_PLP, AM65_IMP, 0, 0, E->LI);
                         InsertEntry (D, X, I+3);
@@ -1276,13 +1384,10 @@ void RemoveRegLoads (StackOpData* D, LoadInfo* LI)
         Internal ("Cannot remove a load instruction which must be removed");
     }
 
-    /* A request to remove a "change" insn (ChgIndex) when there is no
-    ** corresponing load insn (LoadIndex) is never valid.
+    /* A "change" insn (ChgIndex) without a load insn (LoadIndex), for example
+    ** a call that leaves something in X, stays where it is: LI_REMOVE is only
+    ** a wish, and one that isn't was checked above.
     */
-    CHECK ((LI->A.Flags & LI_REMOVE) == 0 || LI->A.ChgIndex < 0 ||
-            LI->A.LoadIndex >= 0);
-    CHECK ((LI->X.Flags & LI_REMOVE) == 0 || LI->X.ChgIndex < 0 ||
-            LI->X.LoadIndex >= 0);
 
     if (CanRemoveA) {
 

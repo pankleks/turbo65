@@ -1596,6 +1596,12 @@ void CS_GenRegInfo (CodeSeg* S)
                     if (J->RI->Out2.SRegHi != Regs.SRegHi) {
                         Regs.SRegHi = UNKNOWN_REGVAL;
                     }
+                    if (J->RI->Out2.Ptr1Lo != Regs.Ptr1Lo) {
+                        Regs.Ptr1Lo = UNKNOWN_REGVAL;
+                    }
+                    if (J->RI->Out2.Ptr1Hi != Regs.Ptr1Hi) {
+                        Regs.Ptr1Hi = UNKNOWN_REGVAL;
+                    }
                     if (J->RI->Out2.Tmp1 != Regs.Tmp1) {
                         Regs.Tmp1 = UNKNOWN_REGVAL;
                     }

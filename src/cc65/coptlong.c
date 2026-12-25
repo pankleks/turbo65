@@ -117,7 +117,8 @@ unsigned OptLongAssign (CodeSeg* S)
               !strncmp(L[11]->Arg, L[6]->Arg, strlen(L[6]->Arg))   &&
                 !strcmp(L[11]->Arg + strlen(L[6]->Arg), "+3")      &&
               /* Check there's nothing more */
-              !RegXUsed (S, I+12)                                  &&
+              !(GetRegInfo (S, I+12, REG_XY | REG_SREG | PSTATE_ZN) &
+                (REG_XY | REG_SREG | PSTATE_ZN))                   &&
               !CS_RangeHasLabel(S, I, 12)) {
 
               N = NewCodeEntry (OP65_STA, L[11]->AM, L[11]->Arg, 0, L[11]->LI);
@@ -211,7 +212,8 @@ unsigned OptLongCopy (CodeSeg* S)
               L[11]->OPC == OP65_STY                               &&
                 !strncmp(L[11]->Arg, L[6]->Arg, strlen(L[6]->Arg)) &&
                 !strcmp(L[11]->Arg + strlen(L[6]->Arg), "+3")      &&
-              !RegXUsed (S, I+11)                                  &&
+              !(GetRegInfo (S, I+12, REG_XY | REG_SREG | PSTATE_ZN) &
+                (REG_XY | REG_SREG | PSTATE_ZN))                   &&
               !CS_RangeHasLabel(S, I, 12)) {
 
               N = NewCodeEntry (OP65_STA, L[11]->AM, L[11]->Arg, 0, L[11]->LI);

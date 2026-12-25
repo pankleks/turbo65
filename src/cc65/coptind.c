@@ -51,6 +51,64 @@
 
 
 
+static int IsIO (const CodeEntry* E)
+/* Return true for an access to a numeric address or a volatile object */
+{
+    return (E->Flags & CEF_VOLATILE) != 0 ||
+           ((E->AM == AM65_ABS || E->AM == AM65_ABSX || E->AM == AM65_ABSY) && CE_HasNumArg (E));
+}
+
+
+
+static int MayAlias (const CodeEntry* E, const CodeEntry* N)
+/* N is a load or store with a fixed address. Return true if E may access the
+** same memory in a way that shows neither in its argument nor in its zero page
+** usage, so that N must not be moved over E: via a pointer or an index. When N
+** is a load, only writes count. Hardware registers keep their order.
+*/
+{
+    const unsigned Want = (N->Info & OF_LOAD) != 0? OF_WRITE : OF_READ | OF_WRITE;
+
+    /* Zero page locations of the runtime have no address in C */
+    if (N->AM != AM65_ABS && (N->AM != AM65_ZP || N->Arg[0] != '_')) {
+        return 0;
+    }
+
+    if ((E->Info & OF_CALL) != 0) {
+        unsigned Use, Chg;
+        if (GetFuncInfo (E->Arg, &Use, &Chg) != FNCLS_BUILTIN) {
+            return 1;
+        }
+        /* Runtime functions that access memory by a pointer */
+        return strstr (E->Arg, "idx") != 0        ||
+               strncmp (E->Arg, "ladd", 4) == 0   ||
+               strncmp (E->Arg, "lsub", 4) == 0   ||
+               (strncmp (E->Arg, "ld", 2) == 0 && strstr (E->Arg, "sp") == 0);
+    }
+
+    if (IsIO (E) && IsIO (N)) {
+        return 1;
+    }
+
+    switch (E->AM) {
+        case AM65_ZP_INDY:
+        case AM65_ZPX_IND:
+        case AM65_ZP_IND:
+            return (E->Info & Want) != 0 && strcmp (E->Arg, "c_sp") != 0;
+        case AM65_ABSX:
+        case AM65_ABSY:
+        case AM65_ZPX:
+        case AM65_ZPY:
+            return (E->Info & Want) != 0 &&
+                   (!CE_IsArgStrParsed (E) || !CE_IsArgStrParsed (N) ||
+                    strcmp (E->ArgBase, N->ArgBase) == 0);
+        default:
+            return 0;
+    }
+}
+
+
+
 static int MemAccess (CodeSeg* S, unsigned From, unsigned To, const CodeEntry* N)
 /* Checks a range of code entries if there are any memory accesses to N->Arg */
 {
@@ -84,6 +142,17 @@ static int MemAccess (CodeSeg* S, unsigned From, unsigned To, const CodeEntry* N
 
         /* Get the next entry */
         CodeEntry* E = CS_GetEntry (S, From);
+
+        /* A subroutine may use or change a zero page location like ptr1 */
+        if ((E->Info & OF_CALL) != 0 &&
+            ((E->Use | E->Chg) & (N->Use | N->Chg) & REG_ZP) != 0) {
+            return 1;
+        }
+
+        /* It may be the same memory in another way */
+        if (MayAlias (E, N)) {
+            return 1;
+        }
 
         /* Check if there is an argument and if this argument equals Arg in
         ** some variants.
@@ -666,7 +735,11 @@ unsigned OptLoadStoreLoad (CodeSeg* S)
              L[1]->OPC == OP65_STY)                         &&
             L[2]->OPC == L[0]->OPC                          &&
             L[2]->AM == L[0]->AM                            &&
-            strcmp (L[0]->Arg, L[2]->Arg) == 0) {
+            strcmp (L[0]->Arg, L[2]->Arg) == 0              &&
+            strcmp (L[0]->Arg, L[1]->Arg) != 0              &&
+            /* A register of the hardware or a volatile object: each load counts */
+            (L[2]->AM == AM65_ZP || !CE_HasNumArg (L[2]))   &&
+            (L[2]->Flags & CEF_VOLATILE) == 0) {
 
             /* Remove the second load */
             CS_DelEntry (S, I+2);
@@ -723,13 +796,15 @@ unsigned OptTransfers1 (CodeSeg* S)
                     goto NextEntry;
                 }
                 if (CE_UseLoadFlags (X)) {
-                    if (I == 0) {
-                        /* No preceeding entry */
+                    unsigned short Src = (E->OPC == OP65_TXA)? REG_X :
+                                         (E->OPC == OP65_TYA)? REG_Y : REG_A;
+                    if (I == 0 || CE_HasLabel (E)) {
+                        /* No preceeding entry, or not the only one */
                         goto NextEntry;
                     }
                     P = CS_GetEntry (S, I-1);
-                    if ((P->Info & OF_SETF) == 0) {
-                        /* Does not set the flags */
+                    if ((P->Info & OF_SETF) == 0 || (P->Chg & Src) == 0) {
+                        /* Does not set the flags, or not from the register */
                         goto NextEntry;
                     }
                 }
@@ -1572,23 +1647,27 @@ unsigned OptPrecalc (CodeSeg* S)
                     if (CondC && CondV && CondZN) {
                         /* ?+0, ?-0 or result unused -> remove */
                         CS_DelEntry (S, I);
+                        /* What was known of the flags may be wrong now */
+                        CS_GenRegInfo (S);
                         ++Changes;
                     }
                 } else if (E->OPC == OP65_ADC && In->RegA == 0) {
-                    /* 0 + arg. In this case we need only care about the C/V flags and
-                    ** let the load set the Z/N flags properly.
+                    /* 0 + arg. If the carry is clear, we need only care about the
+                    ** C/V flags and let the load set the Z/N flags properly.
                     */
                     int CondC = PStatesAreClear (In->PFlags, PSTATE_C);
                     int CondV = PStatesAreClear (In->PFlags, PSTATE_V);
-                    unsigned R = (CondC ? 0 : REG_A | PSTATE_C) | (CondC && CondV ? 0 : PSTATE_V);
+                    unsigned R = (CondC ? 0 : REG_A | PSTATE_CZN) | (CondC && CondV ? 0 : PSTATE_V);
                     if (R) {
                         R = GetRegInfo (S, I + 1, R);
                     }
                     CondV = (CondC && CondV) || (R & PSTATE_V) == 0;
-                    CondC = CondC || (R & (REG_A | PSTATE_C)) == 0;
+                    CondC = CondC || (R & (REG_A | PSTATE_CZN)) == 0;
                     if (CondC && CondV) {
                         /* 0 + arg -> replace with lda arg */
                         CE_ReplaceOPC (E, OP65_LDA);
+                        /* What was known of the flags may be wrong now */
+                        CS_GenRegInfo (S);
                         ++Changes;
                     }
                 }

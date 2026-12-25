@@ -64,6 +64,8 @@ unsigned OptTest1 (CodeSeg* S)
 **
 **     txa
 **     beq/bne ...
+**
+** The stx is kept if xxx is a variable.
 */
 {
     unsigned Changes = 0;
@@ -96,7 +98,9 @@ unsigned OptTest1 (CodeSeg* S)
 
                 /* Remove the two other insns */
                 CS_DelEntry (S, I+1);
-                CS_DelEntry (S, I);
+                if (strncmp (L[0]->Arg, "tmp", 3) == 0) {
+                    CS_DelEntry (S, I);
+                }
 
                 /* We had changes */
                 ++Changes;
@@ -110,7 +114,9 @@ unsigned OptTest1 (CodeSeg* S)
 
                 /* Remove the two other insns */
                 CS_DelEntry (S, I+1);
-                CS_DelEntry (S, I);
+                if (strncmp (L[0]->Arg, "tmp", 3) == 0) {
+                    CS_DelEntry (S, I);
+                }
 
                 /* We had changes */
                 ++Changes;

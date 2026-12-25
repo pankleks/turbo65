@@ -256,7 +256,8 @@ unsigned OptBoolTrans (CodeSeg* S)
             (Cond = FindBoolCmpCond (E->Arg)) != CMP_INV &&
             (N = CS_GetNextEntry (S, I)) != 0            &&
             (N->Info & OF_ZBRA) != 0                     &&
-            (GetRegInfo (S, I + 2, PSTATE_Z) & PSTATE_Z) == 0) {
+            (GetRegInfo (S, I + 2, PSTATE_Z) & PSTATE_Z) == 0 &&
+            !RegAXUsed (S, I + 1)) {            /* The value, on both ways */
 
             /* Make the boolean transformer unnecessary by changing the
             ** the conditional jump to evaluate the condition flags that
@@ -353,6 +354,19 @@ unsigned OptBoolUnary (CodeSeg* S)
 
 
 
+static unsigned GetUseAfterCmp (CodeSeg* S, unsigned I)
+/* If the insn at I is a cmp of a boolean value, return what is used after it
+** and isn't the same without it: The carry isn't set then, and if the value is
+** inverted instead, A and the N flag are others, too (a switch compares the
+** value several times).
+*/
+{
+    const unsigned Mask = REG_AX | PSTATE_C | PSTATE_N;
+    return CS_GetEntry (S, I)->OPC == OP65_CMP ? GetRegInfo (S, I + 1, Mask) & Mask : 0;
+}
+
+
+
 unsigned OptBoolUnary1 (CodeSeg* S)
 /* Search for and remove cmp #0/bcastax/boolne following a bcastax/bnegax.
 ** Or search for and remove cmp #1/bnegax/booleq following a bcastax/bnegax
@@ -360,6 +374,7 @@ unsigned OptBoolUnary1 (CodeSeg* S)
 */
 {
     unsigned Changes = 0;
+    unsigned Used;
     int      Neg = 0;
 
     /* Walk over the entries */
@@ -386,7 +401,8 @@ unsigned OptBoolUnary1 (CodeSeg* S)
                 ++I;
                 continue;
             }
-            if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x0)) ||
+            Used = GetUseAfterCmp (S, I + 1);
+            if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x0) && (Used & PSTATE_C) == 0) ||
                 CE_IsCallTo (L[1], "boolne") ||
                 CE_IsCallTo (L[1], "bcastax")) {
                 /* Delete the entry no longer needed. */
@@ -398,7 +414,7 @@ unsigned OptBoolUnary1 (CodeSeg* S)
                 /* We are still at this index */
                 continue;
 
-            } else if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x1)) ||
+            } else if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x1) && Used == 0) ||
                 CE_IsCallTo (L[1], "booleq") ||
                 CE_IsCallTo (L[1], "bnegax")) {
                 /* Invert the previous bool conversion */
@@ -433,6 +449,7 @@ unsigned OptBoolUnary2 (CodeSeg* S)
 */
 {
     unsigned Changes = 0;
+    unsigned Used;
     cmp_t Cond;
     char Buf[16];
 
@@ -452,7 +469,8 @@ unsigned OptBoolUnary2 (CodeSeg* S)
             (L[1] = CS_GetNextEntry (S, I)) != 0    &&
             !CE_HasLabel (L[1])                     &&
             (Cond = FindBoolCmpCond (L[0]->Arg)) != CMP_INV) {
-            if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x0)) ||
+            Used = GetUseAfterCmp (S, I + 1);
+            if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x0) && (Used & PSTATE_C) == 0) ||
                 CE_IsCallTo (L[1], "boolne") ||
                 CE_IsCallTo (L[1], "bcastax")) {
                 /* Delete the entry no longer needed */
@@ -464,7 +482,7 @@ unsigned OptBoolUnary2 (CodeSeg* S)
                 /* We are still at this index */
                 continue;
 
-            } else if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x1)) ||
+            } else if ((L[1]->OPC == OP65_CMP && CE_IsKnownImm (L[1], 0x1) && Used == 0) ||
                 CE_IsCallTo (L[1], "booleq") ||
                 CE_IsCallTo (L[1], "bnegax")) {
                 /* Invert the bool conversion */
@@ -664,6 +682,7 @@ unsigned OptBNegA2 (CodeSeg* S)
             !CE_HasLabel (L[0])                 &&
             (L[1]->Info & OF_ZBRA) != 0         &&
             !CE_HasLabel (L[1])                 &&
+            (GetRegInfo (S, I + 2, REG_AX) & REG_AX) == 0  &&   /* The result isn't used */
             (GetRegInfo (S, I + 3, PSTATE_Z) & PSTATE_Z) == 0) {
 
             /* Invert the branch */
@@ -768,6 +787,7 @@ unsigned OptBNegAX2 (CodeSeg* S)
             CE_IsCallTo (L[1], "ldaxysp")       &&
             CE_IsCallTo (L[2], "bnegax")        &&
             (L[3]->Info & OF_ZBRA) != 0         &&
+            (GetRegInfo (S, I + 3, REG_AX) & REG_AX) == 0  &&   /* The result isn't used */
             (GetRegInfo (S, I + 4, PSTATE_Z) & PSTATE_Z) == 0) {
 
             CodeEntry* X;
@@ -841,6 +861,7 @@ unsigned OptBNegAX3 (CodeSeg* S)
             !CE_HasLabel (L[1])                 &&
             (L[2]->Info & OF_ZBRA) != 0         &&
             !CE_HasLabel (L[2])                 &&
+            (GetRegInfo (S, I + 3, REG_AX) & REG_AX) == 0  &&   /* The result isn't used */
             (GetRegInfo (S, I + 4, PSTATE_Z) & PSTATE_Z) == 0) {
 
             /* ldx --> ora */
@@ -901,6 +922,7 @@ unsigned OptBNegAX4 (CodeSeg* S)
             !CE_HasLabel (L[0])                 &&
             (L[1]->Info & OF_ZBRA) != 0         &&
             !CE_HasLabel (L[1])                 &&
+            (GetRegInfo (S, I + 2, REG_AX) & REG_AX) == 0  &&   /* The result isn't used */
             (GetRegInfo (S, I + 3, PSTATE_Z) & PSTATE_Z) == 0) {
 
             CodeEntry* X;

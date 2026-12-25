@@ -372,6 +372,33 @@ unsigned OptStore4 (CodeSeg* S)
 
 
 
+static int StoreMayChange (const CodeEntry* Store, const CodeEntry* Load)
+/* May the store (absolute or zero page) change what the load reads? */
+{
+    size_t N = strcspn (Load->Arg, "+-");
+    switch (Load->AM) {
+        case AM65_IMM:
+            return 0;
+        case AM65_ABS:
+        case AM65_ZP:
+            return strcmp (Load->Arg, Store->Arg) == 0;
+        case AM65_ABSX:
+        case AM65_ABSY:
+        case AM65_ZPX:
+        case AM65_ZPY:
+            /* An array: other names are other places */
+            return N == strcspn (Store->Arg, "+-") && strncmp (Load->Arg, Store->Arg, N) == 0;
+        case AM65_ZP_IND:
+        case AM65_ZP_INDY:
+            /* On the stack is no variable that has a name */
+            return strcmp (Load->Arg, "c_sp") != 0 || strncmp (Store->Arg, "c_sp", 4) == 0;
+        default:
+            return 1;
+    }
+}
+
+
+
 unsigned OptStore5 (CodeSeg* S)
 /* Search for the sequence
 **
@@ -408,6 +435,11 @@ unsigned OptStore5 (CodeSeg* S)
             L[1]->OPC == OP65_LDX               &&
             L[2]->OPC == OP65_STA               &&
             L[3]->OPC == OP65_STX               &&
+            L[2]->AM != AM65_ABSX               &&
+            L[2]->AM != AM65_ZPX                &&
+            L[2]->AM != AM65_ZPX_IND            &&
+            (L[3]->AM == AM65_ABS || L[3]->AM == AM65_ZP) &&
+            !StoreMayChange (L[3], L[0])        &&
             !RegXUsed (S, I+4)) {
 
             CodeEntry* E = CS_GetEntry (S, I+1);

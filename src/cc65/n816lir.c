@@ -1853,7 +1853,7 @@ void N8_Print (const Fn* Fu, FILE* Out)
             continue;
         }
         if (P->Op == I_REP || P->Op == I_SEP) {
-            fprintf (Out, "\t%s\t#$%02lX\n", Names[P->Op], P->V);
+            fprintf (Out, "\t%s\t#$%02lX\n", Names[P->Op], (unsigned long) P->V);
             if (P->V & 0x20) { M = P->Op == I_REP ? 2 : 1; }
             if (P->V & 0x10) { X = P->Op == I_REP ? 2 : 1; }
             if (P->V & 0x20) { fprintf (Out, M == 2 ? "\t.a16\n" : "\t.a8\n"); }
@@ -1877,17 +1877,17 @@ void N8_Print (const Fn* Fu, FILE* Out)
         }
         if (P->Sym) {
             if (P->V && P->Mode == AM_IMM && P->L == 0) {
-                sprintf (Opnd, ".loword(%.500s%+ld)", P->Sym, P->V);    /* (it may be below 0) */
+                sprintf (Opnd, ".loword(%.500s%+ld)", P->Sym, (long) P->V);    /* (it may be below 0) */
             } else if (P->V) {
-                sprintf (Opnd, "%.500s%+ld", P->Sym, P->V);
+                sprintf (Opnd, "%.500s%+ld", P->Sym, (long) P->V);
             } else {
                 sprintf (Opnd, "%.500s", P->Sym);
             }
         } else if (P->Mode == AM_IMM) {
             int W = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_CPX || P->Op == I_CPY ? P->X : P->M;
-            sprintf (Opnd, W == 2 ? "$%04lX" : "$%02lX", P->V & (W == 2 ? 0xFFFF : 0xFF));
+            sprintf (Opnd, W == 2 ? "$%04lX" : "$%02lX", (unsigned long) P->V & (W == 2 ? 0xFFFF : 0xFF));
         } else {
-            sprintf (Opnd, P->Zp ? "$%02lX" : "$%04lX", P->V);
+            sprintf (Opnd, P->Zp ? "$%02lX" : "$%04lX", (unsigned long) P->V);
         }
         switch (P->Mode) {
             case AM_NONE: fprintf (Out, "\t%s\n", Names[P->Op]); break;

@@ -641,7 +641,7 @@ void N8_Places (Fn* Func)
         } else if (V->Param && !F->Slots && OnStackOnly (V) && (V->Cross || V->Weight <= 2) && !V->Narrow && V->Param - 1 >= ParamStack && !Far) {
             V->OnStack = 1;
             V->Loc = 0x8000 + V->Param - 1 - ParamStack;
-        } else if (V->Weight) {
+        } else if (V->Weight || V->Guest) {
             List[N++] = I;
         }
     }

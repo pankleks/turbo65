@@ -177,7 +177,7 @@ void ShiftExpr (struct ExprDesc* Expr)
 
                 /* Evaluate the result */
                 switch (Tok) {
-                    case TOK_SHL: Expr->IVal <<= Expr2.IVal; break;
+                    case TOK_SHL: Expr->IVal = (long) ((unsigned long) Expr->IVal << Expr2.IVal); break;
                     case TOK_SHR:
                         if (IsSignUnsigned (ResultType)) {
                             /* Only the bits of that type (a long of the host

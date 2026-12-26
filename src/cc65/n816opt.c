@@ -973,13 +973,13 @@ static Node* Simp (Node* N)
                     ** could lead around the whole memory)
                     */
                     M->Uns = N->Uns && llabs (Signed (A->B->V, Size)) <= PULLED_MAX / B->V;
-                    return SimpAdd (N8_Node (N_ADD, Size, Simp (M), N8_Const (A->B->V * B->V, Size)));
+                    return SimpAdd (N8_Node (N_ADD, Size, Simp (M), N8_Const ((int64_t)((uint64_t) A->B->V * (uint64_t) B->V), Size)));
                 }
                 if (A->Op == N_MUL && A->B->Op == N_CONST) {
-                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (A->B->V * B->V, Size)));
+                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const ((int64_t)((uint64_t) A->B->V * (uint64_t) B->V), Size)));
                 }
                 if (A->Op == N_SHL && A->B->Op == N_CONST) {
-                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (B->V << A->B->V, Size)));
+                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const ((int64_t)((uint64_t) B->V << A->B->V), Size)));
                 }
             }
             break;
@@ -993,13 +993,13 @@ static Node* Simp (Node* N)
                     return N8_HasLoad (A, 1) ? N : N8_Const (0, Size);
                 }
                 if (A->Op == N_ADD && A->B->Op == N_CONST) {
-                    return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_SHL, Size, A->A, B)), N8_Const (A->B->V << B->V, Size)));
+                    return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_SHL, Size, A->A, B)), N8_Const ((int64_t)((uint64_t) A->B->V << B->V), Size)));
                 }
                 if (A->Op == N_SHL && A->B->Op == N_CONST) {
                     return Simp (N8_Node (N_SHL, Size, A->A, N8_Const (A->B->V + B->V, 2)));
                 }
                 if (A->Op == N_MUL && A->B->Op == N_CONST) {
-                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (A->B->V << B->V, Size)));
+                    return Simp (N8_Node (N_MUL, Size, A->A, N8_Const ((int64_t)((uint64_t) A->B->V << B->V), Size)));
                 }
             }
             break;

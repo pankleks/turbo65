@@ -809,6 +809,10 @@ static Node* Simp (Node* N)
         if (Size == 1 && A->Op == N_AND && A->B->Op == N_CONST && (A->B->V & 0xFF) == 0xFF) {
             return Simp (N8_Lo (A->A, 1));
         }
+        /* bits 8 to 15 or lower ones: none of them is a copy of the sign */
+        if (Size == 1 && A->Op == N_ASR && A->Size == 2 && A->B->Op == N_CONST && A->B->V <= 8) {
+            return Simp (N8_Node (N_LO, 1, Simp (N8_Node (N_SHR, 2, A->A, A->B)), 0));
+        }
         return N;
     }
     if (A->Op == N_CONST && (B == 0 || B->Op == N_CONST)) {

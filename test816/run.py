@@ -13,7 +13,7 @@ driver  what cl65 does with a program: names with spaces, assembly files,
         libraries, -c, errors, parallel calls, a full zero page.
 irq     a C function that is called in interrupts.
 faults  the programs that were compiled wrongly once.
-fuzz    300 random programs (fuzz.py runs more of them).
+fuzz    300 random programs of three kinds (fuzz.py runs more of them).
 
 Without a name: all. Needs the tools, the library sim816 and gcc or clang
 (environment: HOSTCC).
@@ -34,8 +34,6 @@ KNOWN = {
     'booltrans': '%g in asm', 'bug1252': '%g in asm', 'bug897': '%g in asm', 'optimizer-bug-pr2262': '%g in asm', 'optshift': '%g in asm',
     'bzero': '__AX__ behind a call of a function without a result',
 }
-# .. only as a whole program: functions return with 16-bit registers then
-KNOWN_WHOLE = {'jmp-callax': 'inline assembly code that leaves the function'}
 
 OPTIONS = [('none', []), ('O', ['-O']), ('small', ['--small']), ('fast', ['--fast']), ('single', ['-O', '--no-whole-program'])]
 
@@ -107,14 +105,12 @@ def suite(a):
                 w = clean('%s-%s' % (k, label))
                 jobs += [(k, n, ex.submit(suite_one, k, n, opts, w)) for n in names[k]]
             right = known = wrong = 0
-            whole = '--no-whole-program' not in opts and opts != []
-            not_now = {**KNOWN, **(KNOWN_WHOLE if whole else {})}
             for k, n, j in jobs:
                 r = j.result()
                 if r == '':
                     right += 1
-                    if n in not_now and k == 'val': print('  %s/%s is right now: take it out of KNOWN' % (k, n)); wrong += 1
-                elif k == 'val' and n in not_now: known += 1
+                    if n in KNOWN and k == 'val': print('  %s/%s is right now: take it out of KNOWN' % (k, n)); wrong += 1
+                elif k == 'val' and n in KNOWN: known += 1
                 else: print('  %s/%s: %s' % (k, n, r)); wrong += 1
             print('suite, %s: %d right, %d known not to work, %d wrong' % (' '.join(opts) or 'no option', right, known, wrong), flush=True)
             bad += wrong
@@ -247,6 +243,18 @@ int main (void) { r = f (r, 3, 4) + f (r, 5, 6); return 0; }
     check('parallel calls', l == [0] * 6 and all(right('par%d' % i) for i in range(6)))
     check('temporary files are left: %s' % left(), not left())
 
+    # what an assembler file says about itself: as .fopt or as a comment, but not in an included file
+    put('inc.inc', '; program-info: interrupt\n')
+    def info_of(text):
+        put('pi.s', text + '\n .export _pi\n_pi: rts\n .include "inc.inc"\n')
+        r1 = run([tool('ca65'), '-o', 'pi.o', 'pi.s'], w)[0]
+        r2 = run([tool('ld65'), '-t', 'none', '--program-info-out', 'pi.inf', '-o', 'pi', 'pi.o', os.path.join(ROOT, 'lib', 'none.lib')], w)[0]
+        return r1 or [l for l in open(os.path.join(w, 'pi.inf')).read().split('\nA ')[1].split('\n') if l in ('I', 'H')]
+    check('program-info: none', info_of('; nothing') == ['I', 'H'])
+    for t in ('; program-info: %s', ';; program-info: %s', ' .fopt comment, "program-info: %s"'):
+        check('program-info: ' + t, [info_of(t % x) for x in ('plain', 'pointers', 'interrupt', 'pointers interrupt')] == [[], ['I'], ['H'], ['I', 'H']])
+    check('program-info: a wrong word', info_of('; program-info: plane') == 1)
+
     # object files that were compiled with different knowledge about the program don't link
     f = [os.path.join(HERE, 'faults', x) for x in ('m1a.c', 'm1b.c')]
     info = ''
@@ -295,7 +303,8 @@ def irq(a):
 
 MORE = {'cbm': ['cbk.c', 'cb.s'], 'm1a': ['m1b.c'], 'irq1': ['onirq.s'], 'irq2': ['onirq.s']}
 SIM = {'bank': ['--one-bank'], 'arr': ['--one-bank'], 'neg': ['--one-bank'], 'ptr': ['--one-bank'], 'stride': ['--one-bank'],
-       'irq1': ['--irq', '20011'], 'irq2': ['--irq', '3001']}
+       'irq1': ['--irq-random', '400'], 'irq2': ['--irq-random', '100']}
+SEEDS = [20101168]                      # random programs that showed a fault
 EXIT = {'fp1': 43, 'st1': 1, 'reg': 255}          # (reg: sim816 fills the memory with $FF)
 PRINTS = {'cbm': b'434\n', 'l32': b'24\n', 'irq1': b'', 'irq2': b''}      # (the others: what the code for the 65C02 prints)
 WATCH = {'post': ('x', 'r1 w1'), 'wide': ('a', 'r2'), 'mul': ('x', 'r2'), 'reg': (0xD000, 'r2')}  # the accesses to a volatile variable
@@ -333,17 +342,22 @@ def faults(a):
         for n, l, j in jobs:
             r = j.result()
             if r: print('  faults/%s, %s: %s' % (n, l, r)); bad += 1
-    print('faults: %d programs, %d wrong' % (len(names), bad))
+    for seed in SEEDS: bad += run_fuzz(seed, 1, 0, a) != 0
+    print('faults: %d programs, %d wrong' % (len(names) + len(SEEDS), bad))
     return bad
 
+def run_fuzz(seed, n, some, a):
+    r, o, e = run([sys.executable, os.path.join(HERE, 'fuzz.py'), '--seed', str(seed), '--n', str(n), '--jobs', str(a.jobs), '--some', str(some)], WORK, timeout=3600)
+    if n > 1 or r: print('fuzz: from seed %d: %s' % (seed, (o + e).decode(errors='replace').strip()), flush=True)
+    return r
+
 def fuzz(a):
-    env = dict(os.environ, HOSTCC=HOSTCC)
-    print('fuzz: ', end='', flush=True)
-    return subprocess.run([sys.executable, os.path.join(HERE, 'fuzz.py'), '--n', '300', '--jobs', str(a.jobs), '--some', '3'], env=env).returncode
+    return sum(run_fuzz(seed, 100, 3, a) != 0 for seed in (1, 10000000, 20000000))
 
 ALL = [golden, driver, irq, faults, suite, fuzz]
 
 def main():
+    os.environ['HOSTCC'] = HOSTCC
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('what', nargs='*'); p.add_argument('--jobs', type=int, default=os.cpu_count() or 2); p.add_argument('--update', action='store_true')
     a = p.parse_args()

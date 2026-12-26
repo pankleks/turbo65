@@ -10,6 +10,19 @@ of 16 bits after every operation. The output (checksums) of both must be the
 same with every set of options. A failure is printed with its seed; --show SEED
 prints the program, --reduce SEED makes it smaller first.
 
+Programs from seed 10000000 on also have
+- arrays indexed with sums, differences, products and shifts of signed variables, negative in part, from any place in the array on:
+  (a + 2)[i * 3 - j * 4], fields and rows in the same way, elements of 1, 2, 3, 4, 6 and 12 bytes, some arrays at the lowest and highest
+  addresses (LOW, HIGH). The program for gcc checks each index;
+- volatile objects, also at fixed addresses in the I/O page. Every access is counted: the simulator's list (address, size, read or
+  write) must have the same accesses as the C program's in each statement, those of one object in the same order (65816 only).
+Programs from seed 20000000 on also have (65816 only)
+- loops with a second way in, one in the other, and ways out of both (goto);
+- setjmp and longjmp, also from other functions; variables keep the values they had at the longjmp;
+- functions called by assembly code, signal/raise and bsearch;
+- an interrupt after each 1 to N instructions that calls functions of the program;
+- 2 to 4 files.
+
 Build the tools and the libraries sim816 and sim65c02 first. Environment:
 HOSTCC (gcc or clang), CC65_REF (directory of another cc65, to see whether it
 has the same fault), TMPDIR.
@@ -46,6 +59,8 @@ def E(n, g):
     if op == 'var': return n.x
     if op == 'par': return '(%s)' % k[0] if n.k[0].op == 'deref' else k[0]
     if op == 'idx': return '%s[%s]' % (n.x, k[0])
+    if op == 'widx': return wide(n, k, g)
+    if op == 'vol': return vol(n, k, g, 'r')
     if op == 'fld': return '%s.%s' % (k[0], n.x)
     if op == 'arrow': return '%s->%s' % (n.x, k[0]) if k else '%s->%s' % n.x
     if op == 'deref': return '*%s' % n.x if not k else '%s[%s]' % (n.x, k[0])
@@ -67,12 +82,38 @@ def E(n, g):
     if op == '?': return '(%s ? %s%s : %s%s)' % (k[0], c, k[1], c, k[2])
     if op == 'call':
         return '%s(%s)' % (n.x[0], ', '.join([('(%s)%s' % (GNAME[t], a)) if g else a for a, t in zip(k, n.x[1])] + n.x[2]))
+    if op in ('post', 'pre') and g and n.k[0].k[0].op == 'vol':
+        v = n.k[0].k[0]; q = GNAME[n.t]
+        return '({ int vo_ = %s; %s v_ = %s; vw(%d, vo_, %d, (%s)(v_ %s 1)); (%s)(v_ %s %d); })' % (
+            place(v, g), q, vread(v, 'vo_'), v.x[0], SIZE[n.t], q, n.x[0], q, n.x[0], op == 'pre')
     if op == 'post': return '%s%s' % (k[0], n.x)
     if op == 'pre': return '%s%s' % (n.x, k[0])
     if op == 'asg':             # an assignment, for its value
+        if g and n.k[0].op == 'vol': return assign_vol(n.k[0], n.k[1], n.x)
         l = []; P(S('=' if n.x == '=' else 'op=', n.k, x=n.x), g, 0, l)
         return '(%s)' % l[0].rstrip(';')
     raise Exception(op)
+
+def wide(n, k, g):
+    """an element: x = [array, ((offset, length) for each dimension)...], '.field' or '')"""
+    name, dims, field = n.x
+    o = name
+    for i, (off, length, *at) in enumerate(dims):        # (at: of a pointer that points to this element)
+        o = '%s[%s]' % ('(%s + %d)' % (o, off) if off else o, 'ck(%s, %d, %d)' % (k[i], at[0] if at else off, length) if g else k[i])
+    return o + field
+
+# volatile objects: x = (number, name for cc65, length or 0). For gcc they are bytes that only these functions touch
+def place(n, g): return '(ck(%s, 0, %d) * %d)' % (E(n.k[0], g), n.x[2], SIZE[n.t]) if n.k else '0'
+def vread(n, off): return '(*(%s *)vp(%d, %s, %d))' % (GNAME[n.t], n.x[0], off, SIZE[n.t])
+def vol(n, k, g, how):
+    if g: return vread(n, place(n, g))
+    return '%s[%s]' % (n.x[1], k[0]) if k else n.x[1]
+def assign_vol(a, b, op):
+    t = GNAME[a.t]
+    if op == '=': return '((%s)vw(%d, %s, %d, (%s)%s))' % (t, a.x[0], place(a, 1), SIZE[a.t], t, E(b, 1))
+    old = N('var', a.t, x='v_')
+    r = N(op, prom(a.t) if op in ('<<', '>>') else common(a.t, b.t), old, b)
+    return '({ int vo_ = %s; %s v_ = %s; (%s)vw(%d, vo_, %d, (%s)%s); })' % (place(a, 1), t, vread(a, 'vo_'), t, a.x[0], SIZE[a.t], t, E(r, 1))
 
 class S:
     """statement: op, expressions, blocks, extra"""
@@ -84,7 +125,9 @@ def P(s, g, ind, out):
     op = s.op
     def block(b, i):
         for q in b: P(q, g, i, out)
-    if op == '=':
+    if g and op in ('=', 'op=') and s.e[0].op == 'vol': out.append('%s%s;' % (t, assign_vol(s.e[0], s.e[1], '=' if op == '=' else s.x)))
+    elif op == 'mark': out.append(t + ('vw(0, 0, 1, 1);' if g else 'vo_mark = 1;'))
+    elif op == '=':
         ty = s.e[0].t
         out.append('%s%s %s= %s;' % (t, e[0], '', ('(%s)%s' % (GNAME[ty], e[1])) if g else e[1]))
     elif op == 'op=':
@@ -96,6 +139,26 @@ def P(s, g, ind, out):
         else: out.append('%s%s %s= %s;' % (t, e[0], o, e[1]))
     elif op == 'expr': out.append('%s%s;' % (t, e[0]))
     elif op == 'text': out.append(t + s.x)
+    elif op == 'goto':          # loops with a second way in
+        kind, l, v, x, at, w, y = s.x
+        def head(v, x): return '%sfor (%s = %s; %s %s %s; %s) {' % ('%s', v, x[0], v, '<' if x[2] > 0 else '>', x[1], {1: '++%s', 2: '%s += 2', -1: '--%s'}[x[2]] % v)
+        if kind == 'until':
+            out.append('%s%s = %d;' % (t, v, at)); out.append('%sif (%s) goto l%d;' % (t, e[0], l)); out.append('%st%d:;' % (t, l))
+            block(s.b[0], ind + 1); out.append('%sl%d:;' % (t, l)); block(s.b[1], ind + 1); out.append('%sif (--%s) goto t%d;' % (t, v, l))
+        else:
+            out.append('%sif (%s) { %s = %d; %sgoto l%d; }' % (t, e[0], v, at, '%s = %d; ' % (w, y[0]) if w else '', l))
+            out.append(head(v, x) % t); block(s.b[0], ind + 1)
+            if w: out.append(head(w, y) % (t + '    ')); block(s.b[1], ind + 2)
+            out.append('%s    l%d:;' % (t, l)); block(s.b[-1], ind + 1 + (w is not None))
+            if w: out.append('%s        if (%s) goto x%d;' % (t, e[1], l)); out.append(t + '    }')
+            out.append(t + '}')
+            if w: out.append('%sx%d:;' % (t, l))
+    elif op == 'setjmp':
+        out.append('%s{ jmp_buf *old = jp; jmp_buf jb; unsigned char oa = again; jp = &jb;' % t)
+        out.append('%sif (setjmp(jb) == 0) {' % t); block(s.b[0], ind + 1); out.append(t + '} else {'); block(s.b[1], ind + 1); out.append(t + '    again = oa;')
+        out.append(t + '} jp = old; }')
+    elif op == 'hop': out.append('%sif (%s) hop(%d);' % (t, e[0], s.x))
+    elif op == 'cb': out.append(t + {'asm': 'call_it(%s);', 'raise': 'signal(3, %s_i); raise(3);', 'find': 'bsearch("a", "b", 1, 1, %s_c);'}[s.x[0]] % ('cb%d' % s.x[1]))
     elif op == 'chk': out.append('%schk((%s)%s);' % (t, 'uint32_t' if g else 'unsigned long', e[0]))
     elif op == 'ptr': out.append('%s%s = &%s;' % (t, s.x, e[0]))
     elif op == 'copy': out.append('%s%s = %s;' % (t, e[0], e[1]))
@@ -135,7 +198,9 @@ class Gen:
     def __init__(s, seed):
         s.r = random.Random(seed)
         r = s.r
+        s.new = seed >= 10000000; s.vol = False; s.volnot = None; s.kptrs = []; s.places = {}; s.rows = []; s.elems = []; s.vols = []
         s.globs = []; s.arrs = []; s.structs = []; s.fns = []
+        s.odd = seed >= 20000000; s.nparts = r.choice([2, 2, 3, 4]) if s.odd else 2; s.irqs = r.choice([500, 3000, 20000]) if s.odd else 0
         s.recursive = r.random() < .6           # (without: counters of loops may be static, as with #pragma static-locals)
         for i in range(r.randint(3, 8)): s.globs.append(('g%d' % i, r.choice(TYPES), r.random() < .08))
         tiny = r.random() < .35                 # small arrays: two accesses often mean the same element
@@ -144,7 +209,14 @@ class Gen:
         # (bit-fields: less bits than an int, so they are an int in every expression)
         s.fields += [('b%d' % i, 'i', r.randint(1, 9) if r.random() < .8 else r.randint(10, 15), r.choice(['unsigned', 'unsigned', 'signed'])) for i in range(r.randint(0, 3))]
         s.nst = r.choice([2, 2, 3] if tiny else [2, 4, 5, 8])
-        s.n = 0
+        s.n = 0; s.ncb = 0
+        if s.new:
+            for a in s.arrs: s.places[a[0]] = r.choice(['', '', 'LOW', 'HIGH'])
+            for i in range(r.randint(0, 2)):
+                n = 'mm%d' % i; s.rows.append((n, r.choice(TYPES), r.choice([2, 3, 4, 5]), r.choice([2, 3, 3, 4, 5]))); s.places[n] = r.choice(['', '', 'LOW', 'HIGH'])
+            for i in range(r.randint(0, 2)):
+                n = 'e%d' % i; s.elems.append((n, r.choice(sorted(ELEMS)), r.choice([3, 4, 7, 8]))); s.places[n] = r.choice(['', '', 'LOW', 'HIGH'])
+            for i in range(r.randint(1, 6)): s.vols.append((i + 1, r.choice(TYPES), r.choice([0, 0, 0, 2, 3, 4]), r.random() < .3))
         for i in range(r.randint(2, 6)): s.fns.append(s.func(i))
 
     def value(s, t):
@@ -160,6 +232,91 @@ class Gen:
         if t in ('sc', 'uc'): t = 'i'
         v = s.value(t if s.r.random() < .5 or t in ('l', 'ul') else s.r.choice(['uc']))
         return N('const', t, x=v)
+
+    def small(s):
+        """a term that is a number the compiler does not know: (its value, expression)"""
+        r = s.r
+        n, v = r.choice(sorted(OPAQUE.items())); t = {'osc': 'sc', 'ouc': 'uc'}.get(n, 'i')
+        e = N('var', t, x=n); c = r.choice([1, 1, 2, 3, 4, 5, 6, 7, 8, 10, 16]) * r.choice([1, 1, -1])
+        if c == 1: return v, e
+        if c > 0 and c & (c - 1) == 0 and r.random() < .5: return v * c, N('<<', 'i', e, N('const', 'i', x=c.bit_length() - 1))
+        return v * c, N('*', 'i', e, N('const', 'i', x=c))
+
+    def windex(s, n, d):
+        """(expression, offset): expression + offset is 0 .. n - 1, on the way there are negative numbers"""
+        r = s.r
+        k = r.choice([0, 0, r.randint(0, n), r.randint(0, n)])
+        w = s.index(n, d)
+        if w.t != 'i': w = N('cast', 'i', w)
+        terms = [w]; rest = -k
+        for _ in range(r.choice([0, 1, 1, 2])): v, e = s.small(); rest -= v; terms.append(e)
+        if r.random() < .3 and not (s.odd and s.pure):  # two variables, one is always -the other (in an interrupt: perhaps not)
+            c = r.choice([1, 2, 3, 4, 6, 7])
+            for v in ('n0', 'm0'): terms.append(N('*', 'i', N('var', 'i', x=v), N('const', 'i', x=c)) if c > 1 else N('var', 'i', x=v))
+        if rest:
+            q = r.random()
+            if q < .4: terms.append(N('const', 'i', x=rest))
+            else:
+                o = r.choice([1, -1]); e = N('var', 'i', x={1: 'o1', -1: 'om1'}[o])
+                terms.append(N('*', 'i', e, N('const', 'i', x=rest * o)) if rest != o else e)
+        r.shuffle(terms)
+        e = terms.pop()
+        for q in terms:
+            if q.op == 'const' and q.x < 0: e = N('-', 'i', e, N('const', 'i', x=-q.x))
+            else: e = N('+', 'i', e, q)
+        if not k and r.random() < .2: e = N('cast', r.choice(['u', 'uc', 'sc']), e)
+        return e, k
+
+    def wild(s, d):
+        r = s.r; c = r.random()
+        if c < .2 and s.kptrs:
+            p, t, n, k = r.choice(s.kptrs); e, o = s.windex(n, d)
+            if r.random() < .5: return N('widx', t, N('-', 'i', N('cast', 'i', e), N('const', 'i', x=k - o)) if k > o else e if k == o else N('+', 'i', N('cast', 'i', e), N('const', 'i', x=o - k)), x=(p, ((0, n, k),), ''))
+            return N('widx', t, N('-', 'i', N('cast', 'i', e), s.opaque(k - o)), x=(p, ((0, n, k),), ''))
+        if c < .4 and s.rows:
+            m, t, n1, n2 = r.choice(s.rows); a, k1 = s.windex(n1, d); b, k2 = s.windex(n2, d)
+            return N('widx', t, a, b, x=(m, ((k1, n1), (k2, n2)), ''))
+        if c < .6 and s.elems:
+            m, w, n = r.choice(s.elems); a, k = s.windex(n, d); f, t = r.choice(ELEMS[w])
+            return N('widx', t, a, x=(m, ((k, n),), '.' + f))
+        a = r.choice(s.arrs); e, k = s.windex(a[2], d)
+        return N('widx', a[1], e, x=(a[0], ((k, a[2]),), ''))
+
+    def opaque(s, v):
+        """an expression with this value"""
+        o = s.r.choice([1, -1])
+        return N('*', 'i', N('var', 'i', x={1: 'o1', -1: 'om1'}[o]), N('const', 'i', x=v * o))
+
+    def volatile(s, d, write=False):
+        r = s.r
+        l = [v for v in s.vols if v[0] != s.volnot]
+        if not l: return None
+        i, t, n, io = r.choice(l)
+        if write: s.volnot = i
+        k = []
+        if n:
+            old = s.vol; s.vol = not write and r.random() < .3
+            e, o = s.windex(n, min(d, 1))
+            if o: e = N('+', 'i', N('cast', 'i', e), N('const', 'i', x=o))
+            s.vol = old; k = [e]
+        return N('vol', t, *k, x=(i, volname(i, t, n, io), n))
+
+    def volstmt(s, d):
+        """a statement with volatile objects, between two marks"""
+        r = s.r; s.vol = True; s.volnot = None
+        c = r.random(); v = s.volatile(d, True) if c < .6 else None
+        if v and c < .2: q = S('=', [v, s.expr(d)])
+        elif v and c < .35: q = s.opassign(v, d)
+        elif v and c < .5: q = S('expr', [N(r.choice(['post', 'pre']), v.t, N('par', v.t, v), x=r.choice(['++', '--']))])
+        elif v: q = s.value_of(v, d)
+        elif c < .66 and s.volatile(1): q = S('expr', [s.volatile(1)])
+        elif c < .75: q = S('chk', [s.expr(d)])
+        elif c < .85: q = S('if', [s.cond(2)], [[S('chk', [N('const', 'i', x=1)])]] + ([[S('chk', [N('const', 'i', x=2)])]] if r.random() < .5 else []))
+        else:
+            s.vol = False; l = s.lval(1, None, True); s.vol = True
+            q = S('=', [l, s.expr(d)]) if l else S('chk', [s.expr(d)])
+        s.vol = False; s.volnot = None
+        return [S('mark'), q, S('mark')]
 
     def index(s, n, d):
         """an index 0 .. n - 1"""
@@ -178,8 +335,15 @@ class Gen:
 
     def lval(s, d, want=None, write=False):
         r = s.r
+        if s.new and not write and s.vol and r.random() < .45:
+            e = s.volatile(d)
+            if e: return e
         for _ in range(12):
             c = r.random()
+            if s.new and (not write or not s.pure) and r.random() < .3:
+                e = s.wild(d)
+                if want == 'small' and SIZE[e.t] == 4 and r.random() < .8: continue
+                return e
             if c < .5 and s.locs:
                 v, t = r.choice(s.locs)
                 e = N('var', t, x=v)
@@ -248,7 +412,7 @@ class Gen:
             return N('?', common(a.t, b.t), s.cond(d - 1), a, b)
         if c < .97: return s.cond(d - 1)
         f = [f for f in s.fns if f.pure and f.ret and (not f.static or f.part == s.part)]
-        if f: return s.call(r.choice(f), d - 1)
+        if f and not s.vol: return s.call(r.choice(f), d - 1)
         return s.lval(d, want)
 
     def call(s, f, d):
@@ -318,9 +482,16 @@ class Gen:
 
     def stmts(s, n, depth, loops):
         r = s.r; out = []
-        keep = len(s.ptrs), len(s.sptrs)
+        keep = len(s.ptrs), len(s.sptrs), len(s.kptrs)
         for _ in range(n):
             c = r.random()
+            if s.odd and depth > 0 and r.random() < .25: out.append(s.oddstmt(depth, loops)); continue
+            if s.new and not s.pure and r.random() < .2:
+                q = r.random()
+                if q < .75: out += s.volstmt(r.choice([1, 2, 2, 3])); continue
+                if q < .85: e = s.expr(1); out += [S('=', [N('var', 'i', x='n0'), N('-', 'i', N('cast', 'i', N('&', common(e.t, 'i'), e, N('const', 'i', x=15))), N('const', 'i', x=r.choice([0, 5, 8, 15])))]), S('=', [N('var', 'i', x='m0'), N('neg', 'i', N('var', 'i', x='n0'))])]; continue
+                a = r.choice(s.arrs); k = r.randint(0, a[2] - 1); p = 'p%d' % s.n; s.n += 1
+                s.pdecl.append((p, a[1])); out.append(S('ptr', [N('idx', a[1], N('const', 'i', x=k), x=a[0])], x=p)); s.kptrs.append((p, a[1], a[2], k)); continue
             if depth <= 0 or c < .55: out.append(s.simple(r.choice([1, 2, 2, 3])))
             elif c < .72:
                 b = [s.stmts(r.randint(1, 3), depth - 1, loops)]
@@ -373,13 +544,44 @@ class Gen:
                 else:
                     a = r.choice(s.arrs); t = a[1]; a = N('idx', t, s.index(a[2], 1), x=a[0]); s.ptrs.append((p, t))
                 s.pdecl.append((p, a.t)); out.append(S('ptr', [a], x=p))
-        del s.ptrs[keep[0]:], s.sptrs[keep[1]:]         # (not set on every way)
+        del s.ptrs[keep[0]:], s.sptrs[keep[1]:], s.kptrs[keep[2]:]         # (not set on every way)
         return out
+
+    def oddstmt(s, depth, loops):
+        r = s.r; q = r.random()
+        if loops >= 2 and q < .6: q = .6 + q / 2
+        def body(): return s.stmts(r.randint(1, 3), depth - 1, loops + 1)
+        def counted(v):
+            n = r.randint(2, 7); a = r.choice([0, 0, 0, 1, 2])
+            return r.choice([(a, a + n, 1), (a, a + n, 1), (n, 0, -1), (0, n * 2, 2)])
+        def inside(v, x): s.loop.append((v, x[0], x[1] - x[2]) if x[2] > 0 else (v, 1, x[0]))
+        if q < .6 or s.pure:
+            old = s.canbreak; s.n += 1; l = s.n; v = s.newloc(r.choice(['uc', 'uc', 'u', 'i'])); w = y = None
+            if q < .2 or loops >= 2:
+                s.canbreak = False; k = r.randint(1, 7); s.loop.append((v, 1, k)); b = [body(), body()]; s.loop.pop(); x = None; kind = 'until'; at = k
+            else:
+                s.canbreak = True; kind = 'for'; x = counted(v); at = r.randrange(min(x[0], x[1] + 1), max(x[0], x[1] - 1) + 1) if x[2] != 2 else 2 * r.randrange(x[1] // 2)
+                inside(v, x); b = [body()]
+                if q > .4 and loops == 0:
+                    w = s.newloc(r.choice(['uc', 'uc', 'u'])); y = counted(w); inside(w, y)
+                    loops += 1; b += [body(), body()]; loops -= 1; s.loop.pop()
+                else: b.append(body())
+                s.loop.pop()
+            s.canbreak = old
+            return S('goto', [s.cond(1), s.cond(1)], b, (kind, l, v, x, at, w, y))
+        if q < .72:
+            old = s.canbreak; s.canbreak = False
+            b = [s.stmts(r.randint(2, 4), depth - 1, loops) + [S('hop', [s.cond(1)], x=r.randint(1, 9))], s.stmts(r.randint(1, 2), depth - 1, loops)]
+            s.canbreak = old
+            return S('setjmp', (), b)
+        if q < .82: return S('hop', [s.cond(1)], x=r.randint(1, 9))
+        s.n += 1; s.ncb += 1
+        return S('cb', x=(r.choice(['asm', 'asm', 'raise', 'find']), s.ncb, r.random(), [r.choice([0, 1, 5, 200, 1000]) for _ in range(4)]))
 
     def func(s, i):
         r = s.r; f = Fn()
         f.name = 'fn%d' % i
-        f.part = i % 2
+        f.part = i % s.nparts; f.no = i
         s.part = f.part
         f.pure = s.pure = r.random() < .35
         f.static = r.random() < .3
@@ -412,8 +614,10 @@ class Gen:
         def counters(l):        # a recursive call must not change the counter of a loop that runs: no static ones
             for x in l:
                 if x.op in ('for', 'while', 'do'): f.statics.discard(x.x[0])
+                if x.op == 'goto': f.statics -= {x.x[2], x.x[5]}
                 for b in x.b: counters(b)
-        if s.recursive: counters(f.body)
+        if s.recursive or s.odd: counters(f.body)
+        if s.odd and f.pure: f.statics = set()          # (called in the interrupt)
         f.again = None if f.pure or not s.recursive or r.random() < .5 else (r.random(), r.random() < .4, [r.choice([0, 1, 5, 200, 1000]) for _ in range(4)])
         s.ptrs = []; s.sptrs = []
         return f
@@ -429,6 +633,101 @@ class Gen:
                 out.append(S('text', x='show();'))
         return out
 
+# numbers in variables of the other file, no one changes them
+OPAQUE = {'o1': 1, 'o2': 2, 'o5': 5, 'om1': -1, 'om3': -3, 'osc': -2, 'ouc': 3}
+OTYPE = {'osc': 'sc', 'ouc': 'uc'}
+# structures of 3 and 6 bytes
+ELEMS = {'s3': [('a', 'uc'), ('b', 'sc'), ('c', 'uc')], 's6': [('a', 'sc'), ('b', 'i'), ('c', 'uc'), ('d', 'u')]}
+IO = 0xD0A0             # volatile objects in the I/O page (the simulator has plain memory there)
+
+def volname(i, t, n, io):
+    if not io: return 'vo%d' % i
+    return '((volatile %s *)0x%X)' % (CNAME[t], IO + 16 * (i - 1)) if n else '(*(volatile %s *)0x%X)' % (CNAME[t], IO + 16 * (i - 1))
+
+def newdecls(gen, g, ext):
+    """what the new programs have in addition"""
+    T = GNAME if g else CNAME; o = []; e = 'extern ' if ext else ''
+    for w, f in ELEMS.items(): o.append('typedef struct { %s } %s;' % (' '.join('%s %s;' % (T[t], n) for n, t in f), w))
+    for n, t, a, b in gen.rows: placed(gen, g, ext, o, n, '%s%s %s[%d][%d];' % (e, T[t], n, a, b))
+    for n, w, k in gen.elems: placed(gen, g, ext, o, n, '%s%s %s[%d];' % (e, w, n, k))
+    for n, v in OPAQUE.items(): o.append('extern %s %s;' % (T[OTYPE.get(n, 'i')], n)); o += ['%s %s = %d;' % (T[OTYPE.get(n, 'i')], n, v)] if ext is True or ext == 1 else []
+    o.append('%s%s n0, m0;' % (e, T['i']))
+    if g:
+        o.append('void *vp(int, int, int); uint32_t vw(int, int, int, uint32_t); int ck(int, int, int);')
+    else:
+        o.append(e + 'volatile unsigned char vo_mark%s;' % ('' if ext else ' = 1'))
+        for i, t, n, io in gen.vols:
+            if not io: o.append('%svolatile %s vo%d%s;' % (e, T[t], i, '[%d]' % n if n else ''))
+    return o
+
+def placed(gen, g, ext, o, n, decl):
+    if gen.places[n] and not g and not ext: decl = '#pragma bss-name (push, "%s")\n%s\n#pragma bss-name (pop)' % (gen.places[n], decl)
+    o.append(decl)
+
+HOST = '''#include <stdio.h>
+#include <stdlib.h>
+static FILE *vlog; static int vlines; static unsigned char vmem[8][16];
+static void vnote(int c, int i, int off, int n) { if (vlines < 200000) { vlines++; fprintf(vlog, "%c %d %d %d\\n", c, i, off, n); } }
+void *vp(int i, int off, int n) { vnote('r', i, off, n); return vmem[i] + off; }
+uint32_t vw(int i, int off, int n, uint32_t v) { vnote('w', i, off, n); for (int k = 0; k < n; k++) vmem[i][off + k] = v >> 8 * k; return v; }
+int ck(int i, int off, int n) { if (i + off < 0 || i + off >= n) exit(3); return i; }
+'''
+
+def newinit(gen, g):
+    """the values at the beginning of what has no other ones"""
+    r = random.Random(6); o = ['    vlog = fopen("vlog", "w");'] if g else []
+    for n, t, k in gen.arrs:
+        if gen.places[n]: o += ['    %s[%d] = %d;' % (n, i, r.getrandbits(7)) for i in range(k)]
+    for n, t, a, b in gen.rows: o += ['    %s[%d][%d] = %d;' % (n, i, j, r.getrandbits(7)) for i in range(a) for j in range(b)]
+    for n, w, k in gen.elems: o += ['    %s[%d].%s = %d;' % (n, i, f, r.getrandbits(7)) for i in range(k) for f, t in ELEMS[w]]
+    P(S('mark'), g, 1, o)
+    for i, t, n, io in gen.vols:
+        for j in range(n or 1):
+            P(S('=', [N('vol', t, *([N('const', 'i', x=j)] if n else []), x=(i, volname(i, t, n, io), n)), N('const', 'i', x=r.getrandbits(7))]), g, 1, o)
+    return o
+
+def newend(gen, g):
+    o = []
+    for n, t, a, b in gen.rows: o += ['    chk(%s[%d][%d]);' % (n, i, j) for i in range(a) for j in range(b)]
+    for n, w, k in gen.elems: o += ['    chk(%s[%d].%s);' % (n, i, f) for i in range(k) for f, t in ELEMS[w]]
+    for i, t, n, io in gen.vols:
+        for j in range(n or 1):
+            P(S('mark'), g, 1, o); P(S('chk', [N('vol', t, *([N('const', 'i', x=j)] if n else []), x=(i, volname(i, t, n, io), n))]), g, 1, o)
+    return o
+
+def accesses(lines, limit):
+    """[(the accesses of a statement, those of each byte in their order)], from lines (r or w, object, offset, size)"""
+    out = [{}]
+    for c, i, off, n in lines:
+        if i == 0: out.append({}); continue
+        for k in range(n): out[-1].setdefault((i, off + k), []).append((c, n))
+    return out[:-1] if limit else out
+
+def volcheck(gen, want, log, lbl):
+    """'' or what is different: want and log: the lists of the C program and the simulator"""
+    where = {}
+    for i, t, n, io in gen.vols: where[i] = (IO + 16 * (i - 1) if io else lbl['_vo%d' % i], SIZE[t] * (n or 1))
+    where[0] = (lbl['_vo_mark'], 1)
+    def find(a):
+        for i, (b, n) in where.items():
+            if b <= a < b + n: return i, a - b
+        return -1, a
+    a = []; b = []
+    for l in want: c, i, off, n = l.split(); a.append((c, int(i), int(off), int(n)))
+    for l in log:
+        c, ad, n = l.split(); i, off = find(int(ad, 16))
+        if i >= 0 or c == 'w': b.append((c, i, off, int(n)))    # (the byte before the object may be read with 16 bits)
+    cut = len(a) >= 200000 or len(log) >= 200000
+    x, y = accesses(a, cut), accesses(b, cut)
+    if not cut and len(x) != len(y): return 'volatile: %d statements, not %d' % (len(y), len(x))
+    for k, (p, q) in list(enumerate(zip(x, y)))[1:]:    # (before the first mark: the start of the program clears the memory)
+                # (a long is two accesses of 16 bits)
+        p = {o: [(c, 2 if n == 4 else n) for c, n in v] for o, v in p.items()}
+        if p != q: return 'volatile: statement %d has %s, not %s' % (k, short(q), short(p))
+    return ''
+
+def short(d): return ' '.join('%s%s.%s' % (''.join(c + str(n) for c, n in v), i, off) for (i, off), v in sorted(d.items())) or 'none'
+
 def decls(gen, g, ext):
     T = GNAME if g else CNAME
     o = []
@@ -438,8 +737,11 @@ def decls(gen, g, ext):
     if g: o.append('#include <stdint.h>')
     o.append('typedef struct { %s } st;' % ' '.join('%s %s;' % (T[f[1]], f[0]) if len(f) < 3 else '%s %s:%d;' % (f[3], f[0], f[2]) for f in gen.fields))
     for n, t, v in gen.globs: o.append('%s%s%s %s%s;' % (e, 'volatile ' if v else '', T[t], n, '' if ext else ' = %d' % (r.getrandbits(7))))
-    for n, t, k in gen.arrs: o.append('%s%s %s[%d]%s;' % (e, T[t], n, k, '' if ext else ' = {%s}' % ', '.join(str(r.getrandbits(7)) for _ in range(k))))
+    for n, t, k in gen.arrs:
+        if gen.new and gen.places[n]: placed(gen, g, ext, o, n, '%s%s %s[%d];' % (e, T[t], n, k)); continue
+        o.append('%s%s %s[%d]%s;' % (e, T[t], n, k, '' if ext else ' = {%s}' % ', '.join(str(r.getrandbits(7)) for _ in range(k))))
     o.append('%sst s0, sa[%d];' % (e, gen.nst))
+    if gen.new: o += newdecls(gen, g, ext)
     o.append('void chk(%s v);\nvoid show(void);' % T['ul'])
     return o
 
@@ -453,17 +755,58 @@ void chk(%(ul)s v) { crc = (%(ul)s)((crc << 5) ^ (crc >> 27)) + v; }
 void show(void) { static signed char i; for (i = 28; i >= 0; i -= 4) putchar("0123456789abcdef"[(unsigned)(crc >> i) & 15]); putchar(10); }
 '''
 
+ODD = '''void hop(unsigned char n) { if (jp) longjmp(*jp, n); }
+unsigned long sink;
+void tick(void) { %s; }
+'''
+ODDCC = '''typedef char jmp_buf[5];
+int __fastcall__ __setjmp(jmp_buf buf);
+#define setjmp __setjmp
+void __fastcall__ longjmp(jmp_buf buf, int retval);
+void * __fastcall__ signal(int sig, void __fastcall__ (*f)(int));
+int __fastcall__ raise(int sig);
+void * __fastcall__ bsearch(const void *key, const void *base, unsigned n, unsigned size, int __fastcall__ (*cmp)(const void *, const void *));
+void __fastcall__ on_irq(void (*f)(void)); void off_irq(void); void __fastcall__ call_it(void (*f)(void));
+'''
+ODDGCC = '''#include <setjmp.h>
+#include <stdlib.h>
+#define on_irq(f)
+#define off_irq()
+#define call_it(f) f()
+#define signal(n, f) f(n)
+#define raise(n)
+'''
+
+def callback(gen, g, p, i, c):
+    """the function that the library, or assembly code, calls: it calls one of the others"""
+    T = GNAME if g else CNAME
+    how, k, sel, args = c
+    see = [x for x in gen.fns if (not x.static or x.part == p) and (gen.recursive or x.no < i)]
+    b = ''
+    if see:
+        t = see[int(sel * len(see))]
+        b = '%s(%s);' % (t.name, ', '.join(['(%s)%d' % (T[y], args[j]) for j, (x, y) in enumerate(t.params)] + [y[3] for y in t.arrays]))
+        if t.ret: b = 'chk(' + b[:-1] + ');'
+    b = 'if (again < 2) { ++again; %s --again; }' % b
+    return {'asm': 'static void cb%d(void) { %s }', 'raise': 'static void cb%d_i(int n) { %s }', 'find': 'static int cb%d_c(const void *a, const void *b) { %s return 0; }'}[how] % (k, b)
+
 def program(gen, g):
     """two source files"""
     T = GNAME if g else CNAME
     parts = []
-    for p in (0, 1):
-        o = decls(gen, g, p == 1); seen = set()
+    for p in range(gen.nparts):
+        o = decls(gen, g, p); seen = set()
+        if gen.odd: o.insert(0, ODDGCC if g else ODDCC); o.append('%sjmp_buf *jp;' % ('extern ' if p else '')); o.append('void hop(unsigned char n);')
         o.append('%sunsigned char again;' % ('extern ' if p else ''))
         for f in gen.fns:
             if not f.static or f.part == p: o.append(proto(f, g) + ';')
         for f in gen.fns:
             if f.part != p: continue
+            def cbs(l):
+                for q in l:
+                    if q.op == 'cb': o.append(callback(gen, g, p, f.no, q.x))
+                    for b in q.b: cbs(b)
+            if gen.odd: cbs(f.body)
             o.append(proto(f, g) + ' {')
             for v, t in f.decl: o.append('    %s%s %s;' % ('static ' if v in f.statics else '', T[t], v))
             for v, t in f.pdecl: o.append('    %s *%s;' % (T.get(t, 'st'), v))
@@ -482,19 +825,28 @@ def program(gen, g):
             o.append('}')
         if p == 0:
             o.append(RT % T)
+            if gen.new and g: o.append(HOST)
+            if gen.odd:
+                o.append(ODD % '; '.join('sink += %s(%s)' % (f.name, ', '.join(['(%s)%d' % (T[t], 7 * j + 300) for j, (x, t) in enumerate(f.params)] + [y[3] for y in f.arrays]))
+                                        for f in gen.fns if f.pure and (not f.static or f.part == 0)))
             o.append('int main(void) {')
+            if gen.new: o += newinit(gen, g)
+            if gen.odd: o.append('    on_irq(tick);')
             for s in gen.main: P(s, g, 1, o)
             for n, t, v in gen.globs: o.append('    chk(%s);' % n)
             for n, t, k in gen.arrs:
                 for j in range(k): o.append('    chk(%s[%d]);' % (n, j))
             for j in ['s0'] + ['sa[%d]' % j for j in range(gen.nst)]:
                 for fl in gen.fields: o.append('    chk(%s.%s);' % (j, fl[0]))
+            if gen.odd: o.append('    off_irq();')
+            if gen.new: o += newend(gen, g)
             o.append('    show();\n    return 0;\n}')
         parts.append('\n'.join(o) + '\n')
     return parts
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, 'testwrk', '816')
+TESTS = os.path.join(ROOT, 'test816')
 REF = os.environ.get('CC65_REF', '')
 HOSTCC = os.environ.get('HOSTCC', 'gcc')
 EXE = '.exe' if os.name == 'nt' else ''
@@ -510,27 +862,51 @@ def run_gcc(parts, d, strict=False):
     if strict:
         w = ['-Werror=return-type', '-Werror=uninitialized', '-Werror=maybe-uninitialized', '-Werror=overflow', '-Werror=shift-count-overflow', '-Werror=array-bounds']
         r, o = sh([HOSTCC, '-O2', '-fwrapv', '-fsigned-char', '-fno-builtin', *w, '-c', '-o', 'g.o', 'g0.c'], d)
-        if r == 0: r, o = sh([HOSTCC, '-O2', '-fwrapv', '-fsigned-char', '-fno-builtin', *w, '-c', '-o', 'g.o', 'g1.c'], d)
+        for i in range(1, len(parts)): r, o = (r, o) if r else sh([HOSTCC, '-O2', '-fwrapv', '-fsigned-char', '-fno-builtin', *w, '-c', '-o', 'g.o', 'g%d.c' % i], d)
         if r: return None, 'warning'
-    r, o = sh([HOSTCC, '-w', '-O1', '-fwrapv', '-fno-strict-aliasing', '-fsigned-char', '-fno-builtin', '-o', 'g' + EXE, 'g0.c', 'g1.c'], d)
+    names = ['g%d.c' % i for i in range(len(parts))]          # (setjmp: without the optimizer the variables keep their values)
+    r, o = sh([HOSTCC, '-w', '-O0' if 'jmp_buf' in parts[0] else '-O1', '-fwrapv', '-fno-strict-aliasing', '-fsigned-char', '-fno-builtin', '-o', 'g' + EXE, *names], d)
     if r: return None, o.decode(errors='replace')
-    r, o = sh([os.path.join(d, 'g' + EXE)], d, 1)          # (what takes gcc a second is too long for the simulator)
+    r, o = sh([os.path.join(d, 'g' + EXE)], d, .06 if 'jmp_buf' in parts[0] else 1)          # (what takes gcc a second is too long for the simulator, with interrupts much less)
+    if os.path.exists(d + '/vlog'): os.replace(d + '/vlog', d + '/want.vlog')
     if strict and r == 0:               # variables that are read before they have a value: another result with other values
+        # an index outside of its array (the mask has been cut off)
+        sh([HOSTCC, '-w', '-O0', '-fsanitize=address,bounds', '-fno-sanitize-recover=all', '-fwrapv', '-fno-strict-aliasing', '-fsigned-char', '-fno-builtin', '-o', 'gi' + EXE, *['g%d.c' % i for i in range(len(parts))]], d)
+        if sh(['env', 'ASAN_OPTIONS=detect_leaks=0', os.path.join(d, 'gi' + EXE)], d, 5) != (0, o): return None, 'bounds'
         for fill in ('zero', 'pattern'):
-            sh([HOSTCC, '-w', '-O0', '-ftrivial-auto-var-init=' + fill, '-fwrapv', '-fno-strict-aliasing', '-fsigned-char', '-fno-builtin', '-o', 'gi' + EXE, 'g0.c', 'g1.c'], d)
+            sh([HOSTCC, '-w', '-O0', '-ftrivial-auto-var-init=' + fill, '-fwrapv', '-fno-strict-aliasing', '-fsigned-char', '-fno-builtin', '-o', 'gi' + EXE, *['g%d.c' % i for i in range(len(parts))]], d)
             if sh([os.path.join(d, 'gi' + EXE)], d, 2) != (0, o): return None, 'uninitialized'
     return (o if r == 0 else None), 'run %d' % r
 
 SLOW = True       # give long programs more time
 
-def run_cc(parts, d, cc, cpu, opts, tag):
-    for i, p in enumerate(parts): open('%s/c%d.c' % (d, i), 'w').write(p)
+def config(cc):
+    """sim816.cfg with memory for arrays at both ends"""
+    c = open(cc + '/cfg/sim816.cfg').read()
+    c = c.replace('start = $0200, size = $FFC0 - $0200 - __STACKSIZE__;', 'start = $0400, size = $FDC0 - $0400 - __STACKSIZE__;\n    LOW: file = "", start = $0200, size = $0200;\n    HIGH: file = "", start = $FDC0, size = $0200;')
+    return c.replace('FEATURES {', 'SEGMENTS {\n    LOW: load = LOW, type = bss, optional = yes;\n    HIGH: load = HIGH, type = bss, optional = yes;\n}\nFEATURES {')
+
+def run_cc(parts, d, cc, cpu, opts, tag, gen):
+    files = ['c%d.c' % i for i in range(len(parts))]
+    for f, p in zip(files, parts): open(os.path.join(d, f), 'w').write(p)
     target, sim = ('sim816', 'sim816') if cpu == '65816' else ('sim65c02', 'sim65')
-    r, o = sh([cc + '/bin/cl65', '-t', target, *opts, '-o', tag, 'c0.c', 'c1.c'], d)
+    more = []; look = []
+    if cpu == '65816' and gen.new:
+        open(os.path.join(d, 'new.cfg'), 'w').write(config(cc)); more = ['-C', 'new.cfg']
+        if gen.odd: files += [os.path.join(TESTS, 'faults', f) for f in ('cb.s', 'onirq.s')]
+    r, o = sh([cc + '/bin/cl65', '-t', target, *more, '-Ln', tag + '.lbl', *opts, '-o', tag, *files], d)
     if r: return b'compile: ' + b' '.join(l for l in o.split(b'\n') if b'Warning' not in l)
+    if more:
+        lbl = {l.split()[2][1:]: int(l.split()[1], 16) for l in open('%s/%s.lbl' % (d, tag))}
+        look = ['--one-bank', '--watch-out', tag + '.vlog']
+        for a, n in [(lbl['_vo_mark'], 1)] + [(IO + 16 * (i - 1) if io else lbl['_vo%d' % i], SIZE[t] * (n or 1)) for i, t, n, io in gen.vols]: look += ['--watch', '%d,%d' % (a, n)]
+        if gen.odd: look += ['--irq-random', str(gen.irqs)]
     sim = os.path.join(ROOT, 'bin', sim)
-    r, o = sh([sim, '-x', '400000000', tag], d)
-    if SLOW and is_long(r, o): r, o = sh([sim, '-x', '5000000000', tag], d, 300)       # a long program or an endless loop?
+    r, o = sh([sim, '-x', '400000000', *look, tag], d)
+    if SLOW and is_long(r, o): r, o = sh([sim, '-x', '5000000000', *look, tag], d, 300)       # a long program or an endless loop?
+    if more and r == 0:
+        m = volcheck(gen, open(d + '/want.vlog').read().splitlines(), open('%s/%s.vlog' % (d, tag)).read().splitlines(), lbl)
+        if m: return m.encode()
     return o + (b'too many cycles' if is_long(r, b'') else b'')
 
 def is_long(r, o): return r == 124 or r == 99 or b'too many cycles' in o
@@ -551,7 +927,7 @@ def test(gen, d, vs, strict=False):
     parts = program(gen, 0)
     bad = []; slow = False
     for i, (cpu, o) in enumerate(vs):
-        out = run_cc(parts, d, ROOT, cpu, o, 't%d' % i)
+        out = run_cc(parts, d, ROOT, cpu, o, 't%d' % i, gen)
         # cc65 without its optimizer may write a branch that is too long; ca65 tells it
         if o == [] and b'Range error' in out: continue
         if out != want: bad.append(((cpu, o), out))
@@ -559,7 +935,7 @@ def test(gen, d, vs, strict=False):
         if out != want and o == [] and b'too many cycles' in out and want.startswith(out[:out.index(b'sim')]): bad.pop(); slow = True
     if slow and bad and all(b'too many cycles' in b[1] and want.startswith(b[1][:b[1].index(b'sim')]) for b in bad): return None, 'run 99'
     if bad and REF:
-        out = run_cc(parts, d, REF, '65C02', ['-O'], 'r')
+        out = run_cc(parts, d, REF, '65C02', ['-O'], 'r', gen)
         if b'too many cycles' in out and all(b'too many cycles' in b[1] for b in bad): return None, 'run 99'
         if out != want: return [(b[0], b'(the unchanged compiler too) ' + b[1]) for b in bad], 'ref'
     return bad, want
@@ -590,7 +966,7 @@ def reduce(gen, seed, vs, d):
     global SLOW
     SLOW = False
     def Kind(o):
-        return re.sub(r"[^ ]*[0-9][^ ]*", '', o.decode(errors='replace')) if o[:7] in (b'compile', b'assembl', b'link: s') else 'long' if b'too many cycles' in o else None
+        return re.sub(r"[^ ]*[0-9][^ ]*", '', o.decode(errors='replace')) if o[:7] in (b'compile', b'assembl', b'link: s') else o[:8].decode() if o[:8] in (b'volatile', b'sim816: ') and b'cycles' not in o else 'long' if b'too many cycles' in o else None
     bad, msg = test(gen, d, vs)
     if not bad: return gen, bad
     vs = [bad[0][0]]

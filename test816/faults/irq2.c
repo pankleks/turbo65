@@ -11,7 +11,7 @@ int main (void)
     *(void (**) (void)) 0x0200 = 0;
     (void) idle;
     on_irq (h);
-    for (i = 0; i < 300; ++i) { r2 = k (k (5, 9), k (7, 8)); n += r1 != r2; }
+    for (i = 0; i < 5000; ++i) { r2 = k (k (5, 9), k (7, 8)); n += r1 != r2; }
     off_irq ();
     return ticks < 4 ? 2 : n != 0;
 }

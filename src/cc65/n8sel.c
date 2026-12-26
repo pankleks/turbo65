@@ -1230,7 +1230,8 @@ static void LoadIndex (int R, Node* T)
         }
         if (Base != T && Off > 0 && Off <= 3 && CanLoad (Base, R) && !Pin[R]) {
             LoadIndex (R, Base);
-            LoadIndex (R, T);
+            for (; Off > 0; --Off) { Op0 (R == REG_X ? I_INX : I_INY); }
+            SetTree (R, T);
             return;
         }
     }
@@ -2096,6 +2097,9 @@ static void AddSub (Node* N, Dest* D)
         ++First;
     }
     if (First == Size) {
+        for (K = 0; K < Size; ++K) {
+            LA[K] = AfterPosts (LA[K], K);
+        }
         PutAll (D, LA, Size);
         return;
     }

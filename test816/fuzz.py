@@ -851,7 +851,9 @@ REF = os.environ.get('CC65_REF', '')
 HOSTCC = os.environ.get('HOSTCC', 'gcc')
 EXE = '.exe' if os.name == 'nt' else ''
 
+PRLIMIT = shutil.which('prlimit')
 def sh(cmd, d, t=60):
+    if PRLIMIT and cmd[0].startswith(os.path.join(ROOT, 'bin')): cmd = [PRLIMIT, '--as=2000000000', *cmd]       # a compiler that runs away is a fault like others
     try: p = subprocess.run(cmd, cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=t)
     except subprocess.TimeoutExpired: return 99, b'timeout'
     except OSError: return 98, b'busy'

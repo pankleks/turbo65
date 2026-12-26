@@ -2534,6 +2534,8 @@ static int RegsOf (const Node* N, int* R, int Count)
         case N_ADD: case N_SUB: case N_SHL: case N_MUL: case N_AND:
             Count = RegsOf (N->A, R, Count);
             return Count < 0 ? -1 : RegsOf (N->B, R, Count);
+        case N_ADDR:                    /* (known when the program is linked, but not on the C stack) */
+            return N8_Byte && !(N->S->Frame && F->Rec != REC_NO) ? Count : -1;
         default:
             return -1;
     }
@@ -2617,6 +2619,8 @@ static int64_t LoopWeight (int Block)
     return INT64_C (1) << (3 * (D < 4 ? D : 4));
 }
 
+static void NoteTerms (Node* A, int Block);
+
 static void NoteOften (Node* N, const Node* In, int Block)
 /* (the same index twice in a block is there in X or Y, but not a part of two of them) */
 {
@@ -2648,8 +2652,23 @@ static void NoteOften (Node* N, const Node* In, int Block)
             return;
         }
     }
+    if (N8_Byte && N->Op == N_LOAD) {
+        NoteTerms (N->A, Block);
+        return;
+    }
     NoteOften (N->A, N, Block);
     NoteOften (N->B, N, Block);
+}
+
+static void NoteTerms (Node* A, int Block)
+/* 8-bit CPUs: the parts of an address. KeepAddress () has looked at their sum */
+{
+    if (A->Op == N_ADD) {
+        NoteTerms (A->A, Block);
+        NoteTerms (A->B, Block);
+    } else {
+        NoteOften (A, 0, Block);
+    }
 }
 
 static Node* UseInstead (Node* N, const Node* What, Node* By)
@@ -2674,8 +2693,9 @@ static Node* UseInstead (Node* N, const Node* What, Node* By)
     return N;
 }
 
-static Node* Kept[10];                   /* the values that have a register of their own already, */
-static int KeptReg[10];
+#define MAX_KEPT 30
+static Node* Kept[MAX_KEPT];            /* the values that have a register of their own already, */
+static int KeptReg[MAX_KEPT];
 static int KeptCount;
 
 static Node* NewValue (Node* N, const Stmt* S)
@@ -2694,6 +2714,9 @@ static Node* NewValue (Node* N, const Stmt* S)
     }
     return Costs (M) <= Costs (N) + 5 ? M : N;
 }
+
+static Node* Point (Node* N, int Size, Node* By);
+static Node* UsePointer (Node* N, Node* By);
 
 static Node* UseOften (Node* N, Node* By)
 {
@@ -2719,7 +2742,7 @@ static void Follow (Node* (*Use) (Node*, Node*))
     }
     for (I = 0; I < F->StCount; ++I) {
         Stmt* S = F->St[I];
-        S->A = Use (S->A, By);
+        S->A = Use == UsePointer && S->Op == S_STORE ? UsePointer (Point (S->A, S->Size, By), By) : Use (S->A, By);
         S->B = Use (S->B, By);
         for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
             S->Arg[J] = Use (S->Arg[J], By);
@@ -2750,7 +2773,11 @@ static int KeepOften (void)
     for (B = 0; B < N8_BlockCount; ++B) {
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
             const Stmt* S = F->St[I];
-            NoteOften (S->A, 0, B);
+            if (N8_Byte && S->Op == S_STORE) {
+                NoteTerms (S->A, B);
+            } else {
+                NoteOften (S->A, 0, B);
+            }
             NoteOften (S->B, 0, B);
             for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
                 NoteOften (S->Arg[J], 0, B);
@@ -2798,6 +2825,249 @@ static int KeepOften (void)
     }
     Often[0] = Often[Best];
     Follow (UseOften);
+    return 1;
+}
+
+/* 8-bit CPUs: an address is quick as a pointer in the zero page and a byte in Y, so the rest of it is worth a register. *(v + x + array) with
+** a byte x: v + array. Several arrays, or distances, may share the pointer
+*/
+typedef struct {
+    Node* T[4];                         /* what is added, besides a number and an object */
+    int N, Bytes;                       /* the first ones are bytes */
+    Sym8* S;
+    int64_t V;
+    int Size, Block;
+} Address;
+static Address Addr[300];
+static int AddrCount;
+static const Address* Pointer;          /* the part that gets the register */
+
+static int64_t Most (const Node* N)
+/* The highest value of a byte, 256: it is none */
+{
+    int64_t Min, Max;
+    N8_Range (N, &Min, &Max);
+    return Min >= 0 && Max <= 255 ? Max : 256;
+}
+
+static int SumOf (Node* N, Address* A)
+{
+    switch (N->Op) {
+        case N_ADD:
+            return N->Size == 2 && SumOf (N->A, A) && SumOf (N->B, A);
+        case N_CONST:
+            A->V += Signed (N->V, 2);
+            return 1;
+        case N_ADDR:
+            if (A->S) {
+                return 0;
+            }
+            A->S = N->S;
+            A->V += N->V;
+            return 1;
+        default:
+            if (A->N == 4) {
+                return 0;
+            }
+            A->T[A->N++] = N;
+            if (Most (N) < 256) {
+                Node* T = A->T[A->Bytes];
+                A->T[A->Bytes++] = N;
+                A->T[A->N - 1] = T;
+            }
+            return 1;
+    }
+}
+
+static int Splits (Node* N, int Size, Address* A)
+{
+    memset (A, 0, sizeof (*A));
+    A->Size = Size;
+    return N->Size == 2 && SumOf (N, A) && A->N > 0;
+}
+
+static int Rest (const Address* A, const Address* P, int* Index)
+/* Is A this pointer and a byte? */
+{
+    int I, J, Used = 0;
+    *Index = -1;
+    if (A->S != P->S || A->N < P->N || A->N > P->N + 1 || A->V < P->V) {
+        return 0;
+    }
+    for (I = 0; I < A->N; ++I) {
+        for (J = 0; J < P->N && (Used >> J & 1 || !N8_SameTree (A->T[I], P->T[J])); ++J) {
+        }
+        if (J < P->N) {
+            Used |= 1 << J;
+        } else if (*Index >= 0 || I >= A->Bytes) {
+            return 0;
+        } else {
+            *Index = I;
+        }
+    }
+    return A->N == P->N + (*Index >= 0) && A->V - P->V + (*Index >= 0 ? Most (A->T[*Index]) : 0) + A->Size <= 256;
+}
+
+static void NoteAddress (Node* N, int Size, int Block)
+{
+    if (AddrCount < 300 && Splits (N, Size, &Addr[AddrCount])) {
+        Addr[AddrCount++].Block = Block;
+    }
+}
+
+static void NoteAddresses (const Node* N, int Block)
+{
+    if (N) {
+        if (N->Op == N_LOAD) {
+            NoteAddress (N->A, N->Size, Block);
+        }
+        NoteAddresses (N->A, Block);
+        NoteAddresses (N->B, Block);
+    }
+}
+
+static Node* Point (Node* N, int Size, Node* By)
+/* The address, made of the register if it can be */
+{
+    Address A;
+    int I;
+    if (!Splits (N, Size, &A) || !Rest (&A, Pointer, &I)) {
+        return N;
+    }
+    if (I >= 0) {
+        By = N8_Node (N_ADD, 2, By, A.T[I]);
+    }
+    return A.V == Pointer->V ? By : N8_Node (N_ADD, 2, By, N8_Const (A.V - Pointer->V, 2));
+}
+
+static Node* UsePointer (Node* N, Node* By)
+{
+    Node *A, *B;
+    if (N == 0) {
+        return 0;
+    }
+    A = N->Op == N_LOAD ? Point (N->A, N->Size, By) : N->A;
+    A = UsePointer (A, By);
+    B = UsePointer (N->B, By);
+    if (A != N->A || B != N->B) {
+        Node* M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        return M;
+    }
+    return N;
+}
+
+static int Adds (const Address* A)
+/* How many additions of 16 bits does the address need? */
+{
+    int I, N = A->N - (A->Bytes > 0) + (A->S != 0);
+    if (N == 1 && A->S == 0) {
+        for (I = 0; I < A->N && !(A->T[I]->Op == N_VREG && (A->N == 1 || I >= A->Bytes)); ++I) {
+        }
+        return I == A->N;
+    }
+    return N - (A->S != 0 && A->N == 1 && A->Bytes);
+}
+
+static Node* Whole8 (const Address* A)
+{
+    int I;
+    Node* N = A->T[0];
+    for (I = 1; I < A->N; ++I) {
+        N = N8_Node (N_ADD, 2, N, A->T[I]);
+    }
+    return A->S ? N8_Node (N_ADD, 2, N, N8_Addr (A->S, A->V)) : A->V ? N8_Node (N_ADD, 2, N, N8_Const (A->V, 2)) : N;
+}
+
+static int KeepAddress (void)
+/* (N8_Liveness was just called) */
+{
+    static const int PerByte[3] = { 40, 4, 1 };
+    int Price = PerByte[IS_SMALL (F) ? 0 : IS_FAST (F) ? 2 : 1];
+    int B, I, J, K, Without;
+    int64_t Gain = 5;
+    Address Best;
+    Best.N = 0;
+    AddrCount = 0;
+    for (B = 0; B < N8_BlockCount; ++B) {
+        for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
+            const Stmt* S = F->St[I];
+            NoteAddresses (S->A, B);
+            NoteAddresses (S->B, B);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                NoteAddresses (S->Arg[J], B);
+            }
+            if (S->Op == S_STORE) {
+                NoteAddress (S->A, S->Size, B);
+            }
+        }
+    }
+    for (I = 0; I < AddrCount; ++I) {
+        for (Without = -1; Without < Addr[I].Bytes; ++Without) {        /* (which byte is the index?) */
+            Address P = Addr[I];
+            Node* Value;
+            int64_t G = 0;
+            int V[2], Count, Cost;
+            if (Without >= 0) {
+                P.T[Without] = P.T[--P.N];
+                P.Bytes = 0;
+            }
+            if (P.N == 0) {
+                continue;
+            }
+            Value = Whole8 (&P);
+            Count = RegsOf (Value, V, 0);
+            if (Count <= 0 || Value->Op == N_VREG) {
+                continue;
+            }
+            for (K = 0; K < Count; ++K) {
+                const VReg* R = &F->V[V[K]];
+                if (R->Static || (!R->Param && (R->Entry || BIT_GET (N8_Blocks[0].In, V[K])))) {
+                    break;
+                }
+            }
+            if (K < Count) {
+                continue;
+            }
+            for (J = 0; J < AddrCount; ++J) {
+                if (Adds (&Addr[J]) > 0 && Rest (&Addr[J], &P, &K)) {
+                    G += Adds (&Addr[J]) * (19 * LoopWeight (Addr[J].Block) + 13 * Price);
+                }
+            }
+            Cost = Costs (Value) + 14;
+            if (F->V[V[0]].Param || (Count == 2 && F->V[V[1]].Param)) {
+                G -= Cost + 14 * Price;
+            }
+            for (B = 0; B < N8_BlockCount && G > Gain; ++B) {
+                for (J = N8_Blocks[B].First; J < N8_Blocks[B].End; ++J) {
+                    const Stmt* S = F->St[J];
+                    int64_t By;
+                    if (S->R >= 0 && (S->R == V[0] || (Count == 2 && S->R == V[1]))) {
+                        int Step = MovesBy (S, Value, S->R, &By);
+                        int Number = Count == 1 && S->Op == S_ASSIGN && S->A->Op == N_CONST;
+                        G -= LoopWeight (B) * (Number ? 10 : !Step ? Cost : By == 0 ? 0 : By >= -2 && By <= 2 ? 8 : 14);
+                        G -= Price * (Number ? 8 : !Step ? 14 : By == 0 ? 0 : By >= -2 && By <= 2 ? 6 : 11);
+                    }
+                    if (F->Rec != REC_NO && S->Op == S_CALL && BIT_GET (N8_Blocks[B].Out, V[0]) && BIT_GET (N8_Blocks[B].Out, V[Count - 1]) &&
+                        N8_ProgReenters (F, S)) {
+                        G -= LoopWeight (B) * 40 + 20 * Price;
+                    }
+                }
+            }
+            if (G > Gain) {
+                Gain = G;
+                Best = P;
+            }
+        }
+    }
+    if (Best.N == 0) {
+        return 0;
+    }
+    Pointer = &Best;
+    Often[0] = Whole8 (&Best);
+    Follow (UsePointer);
     return 1;
 }
 
@@ -3137,7 +3407,10 @@ void N8_Optimize (Fn* Func)
     SimplifyWithRanges ();
     N8_Liveness (F);
     KeptCount = 0;
-    for (I = 0; I < 10 && KeepOften (); ++I) {
+    for (I = 0; N8_Byte && I < 20 && KeepAddress (); ++I) {
+        N8_Liveness (F);
+    }
+    for (I = 0; I < 10 && KeptCount < MAX_KEPT && KeepOften (); ++I) {
         N8_Liveness (F);
     }
     for (I = 0; I < 200 && Rotate (); ++I) {

@@ -86,7 +86,7 @@ def suite_one(kind, name, opts, work):
 def host_one(name):
     src = os.path.join(ROOT, 'test', 'ref')
     out = os.path.join(WORK, 'host', name)
-    r, o, e = run([HOSTCC, '-std=gnu17', '-O2', '-w', '-funsigned-char', '-fwrapv', '-fno-strict-aliasing', '-o', out + EXE, name + '.c'], src)
+    r, o, e = run([HOSTCC, '-std=gnu17', '-O2', '-w', '-Wno-error=implicit-int', '-Wno-error=implicit-function-declaration', '-Wno-error=int-conversion', '-Wno-error=incompatible-pointer-types', '-funsigned-char', '-fwrapv', '-fno-strict-aliasing', '-o', out + EXE, name + '.c'], src)
     if r == 0:
         inp = os.path.join(src, {'yaccdbg': 'yacc', 'yacc2': 'yacc'}.get(name, name) + '.in')
         r, o, e = run([out + EXE], src, inp if os.path.exists(inp) else None)

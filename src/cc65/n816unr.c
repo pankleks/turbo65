@@ -74,6 +74,8 @@ static int Weigh (const Node* N)
     return (N->Op != N_CONST && N->Op != N_ADDR && N->Op != N_VREG && N->Op != N_EXT && N->Op != N_LO) + Weigh (N->A) + Weigh (N->B);
 }
 
+#define SHORT_BODY      12              /* 8-bit CPUs: a longer loop gains nearly nothing, its counter costs only some cycles */
+
 static int WeightOf (const Stmt* S)
 /* About how much code it is */
 {
@@ -433,7 +435,7 @@ static int AllEven (void)
 int N8_Unroll (Fn* Func)
 /* One loop, 0: there is none (left) */
 {
-    int I, J, Factor = (int) Func->Seg->Code->CodeSizeFactor, Most = Factor;
+    int I, J, Factor = (int) Func->Seg->Code->CodeSizeFactor, Most = N8_Byte ? Factor / 3 : Factor;
     F = Func;
     if (!IS_FAST (F) || F->StCount > 1500) {
         return 0;
@@ -459,6 +461,9 @@ int N8_Unroll (Fn* Func)
             for (J = 0; J < CCount && C[J].R != F->St[I]->R; ++J) {
             }
             Weight += J < CCount ? 0 : WeightOf (F->St[I]);
+        }
+        if (N8_Byte && Rounds > 1 && Weight > SHORT_BODY) {
+            continue;
         }
         if (Rounds == 1 || Weight * Rounds <= (Leaves () ? Most / 3 : Most)) {        /* (if it can leave, all rounds are seldom needed) */
             WriteOut (Rounds);

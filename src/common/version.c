@@ -90,6 +90,14 @@
 **
 */
 
+/* This is Turbo65, a changed version of cc65. The number above is that of cc65,
+** which programs can test with __CC65__. The commit is the last one of cc65 that
+** it contains.
+*/
+#define TURBO65     "Turbo65 0.1 preview, based on cc65 568b49d47"
+
+
+
 /*****************************************************************************/
 /*                                   Code                                    */
 /*****************************************************************************/
@@ -99,11 +107,11 @@
 const char* GetVersionAsString (void)
 /* Returns the version number as a string in a static buffer */
 {
-    static char Buf[60];
+    static char Buf[120];
 #if defined(BUILD_ID)
-    xsnprintf (Buf, sizeof (Buf), "%u.%u - %s", VER_MAJOR, VER_MINOR, BUILD_ID);
+    xsnprintf (Buf, sizeof (Buf), "%u.%u - " TURBO65 " - %s", VER_MAJOR, VER_MINOR, BUILD_ID);
 #else
-    xsnprintf (Buf, sizeof (Buf), "%u.%u", VER_MAJOR, VER_MINOR);
+    xsnprintf (Buf, sizeof (Buf), "%u.%u - " TURBO65, VER_MAJOR, VER_MINOR);
 #endif
     return Buf;
 }

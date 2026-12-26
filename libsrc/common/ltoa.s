@@ -6,9 +6,9 @@
 ;
 
         .export         _ltoa, _ultoa
-        .import         popax, popptr1, negeax
+        .import         popax, popptr1, negeax, udiv32by8
         .import         __hextab, __longminstr
-        .importzp       sreg, ptr1, ptr2, ptr3, tmp1
+        .importzp       sreg, ptr1, ptr2, ptr3, ptr4
 
 .code
 
@@ -16,12 +16,12 @@
 ; Common subroutine to pop the parameters and put them into core
 ;
 
-dopop:  sta     tmp1            ; will lose high byte
+dopop:  sta     ptr3            ; will lose high byte
         jsr     popax           ; get s to ptr2
         sta     ptr2
         stx     ptr2+1
-        sta     ptr3            ; save for return
-        stx     ptr3+1
+        sta     ptr4            ; save for return
+        stx     ptr4+1
         jsr     popptr1         ; get low word of value to ptr1
         jsr     popax           ; get high word of value to sreg
         sta     sreg
@@ -38,7 +38,7 @@ _ltoa:  jsr     dopop           ; pop the arguments
 ; number that has no positive 32-bit counterpart
 
         ldx     sreg+1          ; get high byte
-        ldy     tmp1            ; get radix
+        ldy     ptr3            ; get radix
         cpy     #10
         bne     ultoa
         lda     sreg
@@ -93,22 +93,9 @@ _ultoa: jsr     dopop           ; pop the arguments
 ultoa:  lda     #$00
         pha                     ; sentinel
 
-; Divide val/tmp1 -> val, remainder in a
+; Divide val/ptr3 -> val, remainder in a
 
-L5:     ldy     #32             ; 32 bit
-        lda     #0              ; remainder
-L6:     asl     ptr1
-        rol     ptr1+1
-        rol     sreg
-        rol     sreg+1
-        rol     a
-        cmp     tmp1
-        bcc     L7
-        sbc     tmp1
-        inc     ptr1
-L7:     dey
-        bne     L6
-
+L5:     jsr     udiv32by8
         tay                     ; get remainder into y
         lda     __hextab,y      ; get hex character
         pha                     ; save char value on stack
@@ -130,8 +117,8 @@ L9:     pla
 
 ; Done! Return the target string
 
-L10:    lda     ptr3
-        ldx     ptr3+1
+L10:    lda     ptr4
+        ldx     ptr4+1
         rts
 
 

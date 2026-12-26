@@ -23,9 +23,24 @@ udiv32by16r16:
         sta     ptr3
         stx     ptr3+1
 udiv32by16r16m:
-        lda     #0
-        sta     sreg+1
+        lda     ptr2            ; If the high word is smaller than rhs, it is
+        cmp     ptr3            ; the remainder of its division already
+        lda     ptr2+1
+        sbc     ptr3+1
         ldy     #32
+        lda     #0
+        tax
+        bcs     L0a
+
+        ldy     ptr1
+        lda     ptr2
+        sty     ptr2
+        ldy     ptr1+1
+        ldx     ptr2+1
+        sty     ptr2+1
+        ldy     #16
+
+L0a:    stx     sreg+1
 
 L0:     asl     ptr1
         rol     ptr1+1
@@ -33,18 +48,26 @@ L0:     asl     ptr1
         rol     ptr2+1
         rol     a
         rol     sreg+1
-
         tax
+        bcs     L2              ; Bit 16 of the remainder
+
+; Do a subtraction. We do not have enough space to store the intermediate
+; result, so we may have to do the subtraction twice.
+
         cmp     ptr3
         lda     sreg+1
         sbc     ptr3+1
         bcc     L1
-
-        sta     sreg+1
         txa
-        sbc     ptr3
+
+; Overflow, do the subtraction (again), this time store the result
+
+L2:     sbc     ptr3            ; byte 0
         tax
-        inc     ptr1
+        lda     sreg+1
+        sbc     ptr3+1
+        sta     sreg+1          ; byte 1
+        inc     ptr1            ; Set result bit
 
 L1:     txa
         dey

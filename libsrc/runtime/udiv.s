@@ -6,7 +6,7 @@
 ; Don't use tmp1 here, the signed division tunnels data with it!
 
         .export         tosudiva0, tosudivax, udiv16
-        .import         popptr1
+        .import         popptr1, udiv16by8
         .importzp       sreg, ptr1, ptr4
 
 
@@ -32,16 +32,27 @@ tosudivax:
 ; (see mult-div.s from "The Fridge").
 ; This is also the entry point for the signed division
 
-udiv16: lda     #0
-        sta     sreg+1
-        ldy     #16
-        ldx     ptr4+1
-        beq     udiv16by8a
+byte:   jmp     udiv16by8
 
-L0:     asl     ptr1
-        rol     ptr1+1
+udiv16: ldx     ptr4+1
+        beq     byte
+
+; If the high byte of rhs is not zero, the quotient has only 8 bits, and the
+; high byte of lhs is a remainder already
+
+        lda     #0
+        sta     sreg+1
+        ldy     ptr1+1
+        sta     ptr1+1
+        tya
+        ldy     #8
+
+L0:     rol     ptr1            ; The last bit of the result comes in
         rol     a
         rol     sreg+1
+
+; Do a subtraction. We do not have enough space to store the intermediate
+; result, so we may have to do the subtraction twice.
 
         tax
         cmp     ptr4
@@ -49,35 +60,17 @@ L0:     asl     ptr1
         sbc     ptr4+1
         bcc     L1
 
-        sta     sreg+1
+; Overflow, do the subtraction again, this time store the result
+
+        sta     sreg+1          ; We have the high byte already
         txa
-        sbc     ptr4
+        sbc     ptr4            ; byte 0
         tax
-        inc     ptr1
+        sec                     ; The bit of the result
 
 L1:     txa
         dey
         bne     L0
+        rol     ptr1
         sta     sreg
         rts
-
-
-;---------------------------------------------------------------------------
-; 16by8 division
-
-udiv16by8a:
-@L0:    asl     ptr1
-        rol     ptr1+1
-        rol     a
-        bcs     @L1
-
-        cmp     ptr4
-        bcc     @L2
-@L1:    sbc     ptr4
-        inc     ptr1
-
-@L2:    dey
-        bne     @L0
-        sta     sreg
-        rts
-

@@ -137,6 +137,7 @@ typedef struct {
     unsigned char   OnStack;            /* its place is on the C stack, else in memory */
     unsigned char   Cross;              /* lives across: CROSS_xxx */
     unsigned char   Entry;              /* its value at the entry is used */
+    unsigned char   LowOnly;            /* no one reads its high byte, it may hold anything */
     unsigned char   Static;             /* a static variable in the source: never on the C stack */
     long            Min, Max;           /* its values are in this range */
     long            Least, Most;        /* .. never outside this one, if Least < Most */

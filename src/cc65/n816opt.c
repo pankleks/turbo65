@@ -2683,6 +2683,106 @@ static void Clean (void)
     }
 }
 
+static int Demand (const Node* N, int Low)
+/* The variables in the tree of which more than the low byte is read; Low: of the tree's value only the low byte is. 1: one more was found */
+{
+    int LowA = Low || N->Size == 1, LowB, Found;
+    switch (N->Op) {
+        case N_VREG:
+            Found = !LowA && F->V[N->R].LowOnly;
+            if (!LowA) {
+                F->V[N->R].LowOnly = 0;
+            }
+            return Found;
+        case N_CONST: case N_ADDR:
+            return 0;
+        case N_LO: case N_EXT: case N_ADD: case N_SUB: case N_OR: case N_XOR: case N_MUL: case N_NEG: case N_COM:
+            LowB = LowA;
+            break;
+        case N_AND:
+            LowB = LowA;
+            LowA = LowA || (N->B->Op == N_CONST && N->B->V >= 0 && N->B->V <= 0xFF);
+            break;
+        case N_SHL:
+            LowB = 0;
+            break;
+        default:
+            LowA = LowB = 0;
+            break;
+    }
+    Found = Demand (N->A, LowA);
+    if (IS_BIN (N->Op)) {
+        Found |= Demand (N->B, LowB);
+    }
+    return Found;
+}
+
+static int IsByte (const Node* N)
+/* A byte of memory or the low byte of a variable, with a clean high byte */
+{
+    return N->Op == N_EXT && N->A->Size == 1 && (N->A->Op == N_LOAD || (N->A->Op == N_LO && N->A->A->Op == N_VREG));
+}
+
+static int HasLowOnly (const Node* N)
+/* Is there a variable in the tree that is known to have any high byte? */
+{
+    return N && (N->Op == N_VREG ? F->V[N->R].LowOnly == 2 : HasLowOnly (N->A) || HasLowOnly (N->B));
+}
+
+static int ByteOperand (const Node* N)
+/* Is there an operation with a byte that could be done with 8 bits? */
+{
+    if (N->Op == N_ADD || N->Op == N_SUB || N->Op == N_AND || N->Op == N_OR || N->Op == N_XOR) {
+        return IsByte (N->B) || (N->B->Op != N_CONST && IsByte (N->A)) || ByteOperand (N->A) || ByteOperand (N->B);
+    }
+    return 0;
+}
+
+static void LowVars (void)
+/* Find the variables whose high byte no one reads, if that helps. Their range is no longer known then */
+{
+    int I, J, Found;
+    for (I = 0; I < F->VCount; ++I) {
+        F->V[I].LowOnly = F->V[I].Size == 2 && !F->V[I].Param && !F->V[I].Static;
+    }
+    do {
+        Found = 0;
+        for (I = 0; I < F->StCount; ++I) {
+            const Stmt* S = F->St[I];
+            if (S->A) {
+                Found |= Demand (S->A, S->Op == S_ASSIGN && F->V[S->R].LowOnly);
+            }
+            if (S->B) {
+                Found |= Demand (S->B, S->Op == S_STORE && S->Size == 1);
+            }
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                Found |= Demand (S->Arg[J], 0);
+            }
+        }
+    } while (Found);
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->Op == S_ASSIGN && F->V[F->St[I]->R].LowOnly && ByteOperand (F->St[I]->A)) {
+            F->V[F->St[I]->R].LowOnly = 2;
+        }
+    }
+    do {                                                /* what is made of such a variable is one too */
+        Found = 0;
+        for (I = 0; I < F->StCount; ++I) {
+            const Stmt* S = F->St[I];
+            if (S->Op == S_ASSIGN && F->V[S->R].LowOnly == 1 && HasLowOnly (S->A)) {
+                F->V[S->R].LowOnly = 2;
+                Found = 1;
+            }
+        }
+    } while (Found);
+    for (I = 0; I < F->VCount; ++I) {
+        F->V[I].LowOnly = F->V[I].LowOnly == 2;
+        if (F->V[I].LowOnly) {
+            Full (2, &F->V[I].Min, &F->V[I].Max);
+        }
+    }
+}
+
 void N8_Optimize (Fn* Func)
 {
     int I, J;
@@ -2723,6 +2823,7 @@ void N8_Optimize (Fn* Func)
     SimplifyWithRanges ();
     CleanJumps ();
     N8_Loops (F);
+    LowVars ();
 }
 
 /*****************************************************************************/

@@ -2603,7 +2603,7 @@ static void AssignReg (int R, Node* N)
     Reg* Other = Which == REG_X ? &Now.Y : &Now.X;
     long Step;
     if (Which == REG_A) {
-        EvalA (N, N->Size == 1 ? 1 : 2);
+        EvalA (N, N->Size == 1 || V->LowOnly ? 1 : 2);
         KillReg (R);
         Now.A.Var = R + 1;
         return;
@@ -2708,6 +2708,13 @@ static void Assign (int R, Node* N)
             AddTree (Y ? &Now.Y : &Now.X, Self, 2);
             return;
         }
+    }
+    if (V->LowOnly) {
+        EvalA (N, 1);
+        StoreReg (R, 0);
+        KillReg (R);
+        AddTree (&Now.A, Self, 1);
+        return;
     }
     EvalA (N, 2);
     StoreReg (R, 0);

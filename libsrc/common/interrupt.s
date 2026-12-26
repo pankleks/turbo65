@@ -8,7 +8,7 @@
 
         .export         _set_irq, _reset_irq
         .interruptor    clevel_irq, 1           ; Export as low priority IRQ handler
-        .import         popax, __ZP_START__, jmpvec
+        .import         popax, jmpvec
 
         .include        "zeropage.inc"
 
@@ -77,9 +77,10 @@ zpsave: .res    zpsavespace
         clc                     ; Interrupt not handled
         rts
 
-        ; Save our zero page locations
+        ; Save our zero page locations. c_sp is the first one of them. (It isn't at
+        ; __ZP_START__ if the program has variables in the zero page.)
 @L1:    ldx     #.sizeof(::zpsave)-1
-@L2:    lda     <__ZP_START__,x
+@L2:    lda     <c_sp,x
         sta     zpsave,x
         dex
         bpl     @L2
@@ -105,7 +106,7 @@ zpsave: .res    zpsavespace
         ; Restore our zero page content
         ldx     #.sizeof(::zpsave)-1
 @L3:    lda     zpsave,x
-        sta     <__ZP_START__,x
+        sta     <c_sp,x
         dex
         bpl     @L3
 

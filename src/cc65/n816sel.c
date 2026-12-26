@@ -956,8 +956,8 @@ static void Bool (Node* N)
     }
 }
 
-static void ShiftWord (nop_t Shift, int K, int Need, long Min)
-/* Shift of A by a constant; Min: the smallest result of a shift to the left */
+static void ShiftWord (nop_t Shift, int K, int Need, long Min, long Max)
+/* Shift of A by a constant; Min: the smallest result of a shift to the left; Max: the largest value that goes to the right, -1 = not known */
 {
     int I;
     if (Shift == N_SHL) {
@@ -983,6 +983,21 @@ static void ShiftWord (nop_t Shift, int K, int Need, long Min)
             Acc (I_ASL, 2);
             Op0 (I_TDC, 0, 0);
             Acc (I_ROL, 2);
+            return;
+        }
+        if (K == 13 || K == 14) {       /* the long way round */
+            for (I = K; I <= 16; ++I) {
+                Acc (I_ROL, 2);
+            }
+            Imm (I_AND, 0xFFFF >> K, 2);
+            return;
+        }
+        if ((K == 6 || K == 7) && Max >= 0 && Max < 1L << (8 + K)) {
+            for (I = K; I < 8; ++I) {
+                Acc (I_ASL, 2);
+            }
+            Op0 (I_XBA, 0, 0);
+            Imm (I_AND, 0xFF, 2);
             return;
         }
         if (K >= 8) {
@@ -1034,12 +1049,10 @@ static void ShiftWord (nop_t Shift, int K, int Need, long Min)
 static void ShiftA (Node* N, int Need)
 /* Shift of a word by a constant */
 {
-    long Min = 0, Max;
+    long Min = 0, Max = -1;
     EvalA (N->A, N->Op == N_SHL ? Need : 2);
-    if (N->Op == N_SHL) {
-        N8_Range (N, &Min, &Max);
-    }
-    ShiftWord (N->Op, (int) N->B->V, Need, Min);
+    N8_Range (N->Op == N_SHL ? N : N->A, &Min, &Max);
+    ShiftWord (N->Op, (int) N->B->V, Need, Min, Min >= 0 ? Max : -1);
 }
 
 static void MulConst (Node* N, int Need)
@@ -1455,7 +1468,7 @@ static void EvalA (Node* N, int Need)
                 Label (L);
             }
             SetA (0, 0);
-            ShiftWord (N_ASR, K, 2, 0);
+            ShiftWord (N_ASR, K, 2, 0, -1);
             break; }
 
         default:
@@ -2874,6 +2887,36 @@ static int UsesSreg (const Node* N)
     return UsesSreg (N->A) || UsesSreg (N->B);
 }
 
+static int StackInline (void)
+/* c_sp is moved here and not by a routine: for speed, and in a function that calls itself, where every call pays for it */
+{
+    int I;
+    if (IS_FAST (F)) {
+        return 1;
+    }
+    for (I = 0; I < F->StCount && !IS_SMALL (F); ++I) {
+        if (F->St[I]->Op == S_CALL && F->St[I]->S && strcmp (F->St[I]->S->Name + 1, F->Name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void MoveStack (long By)
+/* c_sp moves, A stays and X does not */
+{
+    Node* SP = N8_Addr (N8_Sym ("c_sp"), 0);
+    Opnd O;
+    SP->S->Alone = SP->S->Zp = 1;
+    O = AddrOpnd (SP);
+    Op0 (I_TAX, 2, 2);
+    OpO (I_LDA, &O, 2);
+    Op0 (I_CLC, 0, 0);
+    Imm (I_ADC, By & 0xFFFF, 2);
+    OpO (I_STA, &O, 2);
+    Op0 (I_TXA, 2, 2);
+}
+
 static void Return (Node* V)
 {
     int N = F->Slots ? 0 : F->ParamSize - F->LastSize;
@@ -2937,7 +2980,9 @@ static void Return (Node* V)
         return;
     }
     if (F->Fast) {
-        if (N) {
+        if (N && Size < 4 && StackInline ()) {
+            MoveStack (N);
+        } else if (N) {
             LoadIndex (N8_Const (N, 2), 1);
             if (F->RM == 1 || F->RX == 1) {
                 Call ("n8addsp");
@@ -2992,7 +3037,7 @@ static int PushAtOnce (Stmt* S, int N, int* Bytes)
     }
     SP = N8_Node (N_LOAD, 2, N8_Addr (N8_Sym ("c_sp"), 0), 0);
     SP->A->S->Alone = SP->A->S->Zp = 1;
-    if ((LoopDepth == 0 || IS_SMALL (F)) && *Bytes <= 8) {
+    if (((LoopDepth == 0 && !StackInline ()) || IS_SMALL (F)) && *Bytes <= 8) {
         static const char* const Room[] = { "n8room2", "n8room3", "n8room4", "n8room5", "n8room6", "n8room7", "n8room8" };
         if (Reserved (&Now.X)) {
             Failed = 1;
@@ -3397,7 +3442,9 @@ static void Entry (void)
             }
         }
     }
-    if (Frame) {
+    if (Frame && F->LastSize < 4 && StackInline ()) {
+        MoveStack (-Frame);
+    } else if (Frame) {
         LoadIndex (N8_Const (Frame, 2), 1);
         Call ("n8subsp");
     }

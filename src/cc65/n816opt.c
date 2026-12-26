@@ -518,7 +518,7 @@ static Node* Fold (const Node* N)
         case N_AND:     A = A & B; break;
         case N_OR:      A = A | B; break;
         case N_XOR:     A = A ^ B; break;
-        case N_SHL:     A = A << (B & 31); break;
+        case N_SHL:     A = (int64_t) ((uint64_t) A << (B & 31)); break;
         case N_SHR:     A = A >> (B & 31); break;
         case N_ASR:     A = SA >> (B & 31); break;
         case N_ROR:     A = A >> B | A << (Size * 8 - B); break;
@@ -2565,7 +2565,7 @@ static int Linear (const Node* N, int V, int64_t* By)
             if (N->Size != 2 || N->B->Op != N_CONST || !Linear (N->A, V, &A)) {
                 return 0;
             }
-            *By = N->Op == N_SHL ? A << N->B->V : A * N->B->V;
+            *By = N->Op == N_SHL ? (int64_t) ((uint64_t) A << N->B->V) : A * N->B->V;
             return 1;
         default:
             *By = 0;

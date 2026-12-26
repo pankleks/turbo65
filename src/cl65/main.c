@@ -71,6 +71,7 @@
 #include "attrib.h"
 #include "cmdline.h"
 #include "consprop.h"
+#include "cpu.h"
 #include "filetype.h"
 #include "fname.h"
 #include "mmodel.h"
@@ -149,6 +150,49 @@ static int Module = 0;
 /* Name of the target specific runtime library */
 static char* TargetLib   = 0;
 static int   NoTargetLib = 0;
+
+/* The library that replaces the one of the target, if given */
+static const char* OtherTargetLib = 0;
+
+/* The CPU the code is for, CPU_UNKNOWN: the default of the target */
+static cpu_t Processor   = CPU_UNKNOWN;
+
+/* Is the optimizer of the compiler on? */
+static int   Optimizing  = 0;
+
+/* 65816: C files that are linked are compiled together, see CompileProgram() */
+static int   WholeProgram = 1;
+
+/* 65816: Bytes of the zero page for variables of the program, and whether the
+** user has said so.
+*/
+static unsigned ZPFrame      = 80;
+static int      ZPFrameGiven = 0;
+
+/* A C file that waits for CompileProgram() */
+typedef struct CFile CFile;
+struct CFile {
+    char*       Name;           /* The C file */
+    unsigned    CCArgCount;     /* Compiler arguments in front of it */
+    unsigned    CAArgCount;     /* Assembler arguments in front of it */
+    unsigned    LDIndex;        /* The place of its object file in LD65.Files */
+    char*       AsmName;        /* Temporary files */
+    char*       ObjName;
+    char*       InfoName;
+};
+static CFile*   CFiles       = 0;
+static unsigned CFileCount   = 0;
+
+/* The runtime for the code of the compiler */
+#define N816_LIB        "n816.lib"
+
+/* What the functions of the libraries do, and more temporary files of
+** CompileProgram()
+*/
+static char*    LibInfo      = 0;
+static char*    ProgInfo     = 0;
+static char*    ModInfo      = 0;
+static char*    ZPOverflow   = 0;
 
 
 
@@ -338,7 +382,7 @@ static void CmdAddFile (CmdDesc* Cmd, const char* File)
     if (File) {
         unsigned I;
         for (I = 0; I < Cmd->FileCount; ++I) {
-            if (strcmp (Cmd->Files[I], File) == 0) {
+            if (Cmd->Files[I] && strcmp (Cmd->Files[I], File) == 0) {
                 /* Duplicate file */
                 Warning ("Duplicate file in argument list: '%s'", File);
                 /* No need to search further */
@@ -417,12 +461,26 @@ static void CmdPrint (CmdDesc* Cmd, FILE* F)
 
 
 
+static cpu_t GetProgramCPU (void)
+/* Return the CPU that the program is for */
+{
+    return Processor == CPU_UNKNOWN ? GetTargetProperties (Target)->DefaultCPU : Processor;
+}
+
+
+
 static void SetTargetFiles (void)
 /* Set the target system files */
 {
     /* Get a pointer to the system name and its length */
     const char* TargetName = GetTargetName (Target);
     unsigned    TargetNameLen = strlen (TargetName);
+
+    /* Another library may have been given */
+    if (OtherTargetLib) {
+        TargetLib = xstrdup (OtherTargetLib);
+        return;
+    }
 
     /* Set the library file */
     TargetLib = xmalloc (TargetNameLen + 4 + 1);
@@ -438,8 +496,8 @@ static void SetTargetFiles (void)
 
 
 
-static void ExecProgram (CmdDesc* Cmd)
-/* Execute a subprocess with the given name/parameters. Exit on errors. */
+static int TryProgram (CmdDesc* Cmd)
+/* Execute a subprocess with the given name/parameters. Return its exit code. */
 {
     int Status;
 
@@ -457,7 +515,17 @@ static void ExecProgram (CmdDesc* Cmd)
     if (Status < 0) {
         /* Error executing the program */
         Error ("Cannot execute '%s': %s", Cmd->Name, strerror (errno));
-    } else if (Status != 0) {
+    }
+    return Status;
+}
+
+
+
+static void ExecProgram (CmdDesc* Cmd)
+/* Execute a subprocess with the given name/parameters. Exit on errors. */
+{
+    int Status = TryProgram (Cmd);
+    if (Status != 0) {
         /* Called program had an error */
         exit (Status);
     }
@@ -479,8 +547,8 @@ static void RemoveTempFiles (void)
 
 
 
-static void Link (void)
-/* Link the resulting executable */
+static void PrepareLink (void)
+/* Complete the command line of the linker */
 {
     unsigned I;
 
@@ -526,10 +594,24 @@ static void Link (void)
         /* Determine which target library is needed */
         SetTargetFiles ();
 
+        /* The runtime of the 65816 comes first: it has its own longjmp() */
+        if (GetProgramCPU () == CPU_65816) {
+            CmdAddArg (&LD65, N816_LIB);
+        }
+
         if (TargetLib) {
             CmdAddArg (&LD65, TargetLib);
         }
     }
+
+}
+
+
+
+static void Link (void)
+/* Link the resulting executable */
+{
+    PrepareLink ();
 
     /* Terminate the argument list with a NULL pointer */
     CmdAddArg (&LD65, 0);
@@ -802,6 +884,396 @@ static void ConvertO65 (const char* File)
 
 
 /*****************************************************************************/
+/*                    Compile a whole program for the 65816                    */
+/*****************************************************************************/
+
+
+
+/* The code generator for the 65816 makes better code if it knows all functions
+** of the program: who calls whom, and what the assembly files refer to. The C
+** files are therefore compiled three times. In the first two rounds the compiler
+** only writes down what each function does (cc65 --program-info-out), in the last
+** one it uses that (cc65 --program-info). The linker tells about the object files
+** and libraries (ld65 --program-info-out). If the zero page has not enough room
+** for the variables that the compiler has put there, it is told to use less, and
+** the last round is repeated.
+*/
+
+
+
+static int IsProgram (void)
+/* Return true if a C file is a part of a program that is compiled at once */
+{
+    return GetProgramCPU () == CPU_65816 && WholeProgram && Optimizing && DoLink && DoAssemble;
+}
+
+
+
+static void RemoveFile (const char* Name)
+/* Remove a temporary file that may not exist */
+{
+    if (Name) {
+        (void) remove (Name);
+    }
+}
+
+
+
+static void RemoveProgramFiles (void)
+/* Remove the temporary files of CompileProgram(). Called at exit, since a tool
+** may have failed.
+*/
+{
+    unsigned I;
+    for (I = 0; I < CFileCount; ++I) {
+        RemoveFile (CFiles[I].AsmName);
+        RemoveFile (CFiles[I].ObjName);
+        RemoveFile (CFiles[I].InfoName);
+    }
+    RemoveFile (ProgInfo);
+    RemoveFile (ModInfo);
+    RemoveFile (ZPOverflow);
+}
+
+
+
+static void CheckTarget (void)
+/* C code for the 65816 runs in its native mode. Interrupt handlers and ROM
+** functions of most targets don't know that. Tell it once.
+*/
+{
+    static int Done = 0;
+    if (!Done && GetProgramCPU () == CPU_65816 && DoLink && Target != TGT_NONE && Target != TGT_SIM816 && !OtherTargetLib) {
+        Warning ("C code for the 65816 runs in native mode, the library of target '%s' may not support that",
+                 GetTargetName (Target));
+        Done = 1;
+    }
+}
+
+
+
+static void AddToProgram (const char* File)
+/* Remember a C file for CompileProgram() */
+{
+    CFile* C;
+    if (CFileCount == 0) {
+        atexit (RemoveProgramFiles);
+    }
+    CFiles = xrealloc (CFiles, (CFileCount + 1) * sizeof (CFile));
+    C = &CFiles[CFileCount];
+    memset (C, 0, sizeof (*C));
+    C->Name       = xstrdup (File);
+    C->CCArgCount = CC65.ArgCount;
+    C->CAArgCount = CA65.ArgCount;
+    C->LDIndex    = LD65.FileCount;
+    ++CFileCount;
+
+    /* Keep a place for the object file, the order counts for the linker */
+    CmdAddFile (&LD65, 0);
+}
+
+
+
+static char* TmpFileFor (const char* File, const char* Ext)
+/* Return the name for a temporary file */
+{
+    return MakeTmpFilename (OutputDirectory, File, Ext);
+}
+
+
+
+static void CopyArgs (CmdDesc* To, const CmdDesc* From, unsigned Count, int Final)
+/* Start a new command with the first Count arguments of From, but without those
+** that write files if this isn't the final call.
+*/
+{
+    unsigned I;
+    memset (To, 0, sizeof (*To));
+    To->Name = From->Name;
+    for (I = 0; I < Count; ++I) {
+        const char* Arg = From->Args[I];
+        if (!Final && (strcmp (Arg, "--create-dep") == 0 || strcmp (Arg, "--create-full-dep") == 0 ||
+                       strcmp (Arg, "-m") == 0 || strcmp (Arg, "-Ln") == 0 ||
+                       strcmp (Arg, "--mapfile") == 0 || strcmp (Arg, "--dbgfile") == 0)) {
+            ++I;
+            continue;
+        }
+
+        /* Copy the pointer: on Windows the argument has its quotes already */
+        if (To->ArgCount >= To->ArgMax) {
+            CmdExpand (To);
+        }
+        To->Args[To->ArgCount++] = xstrdup (Arg);
+    }
+}
+
+
+
+static void FreeArgs (CmdDesc* Cmd)
+/* Free the arguments of a command made by CopyArgs() */
+{
+    CmdDelArgs (Cmd, 0);
+    xfree (Cmd->Args);
+}
+
+
+
+static void AddFileTo (FILE* F, const char* Name)
+/* Append the contents of a file */
+{
+    char Buf[4096];
+    size_t Count;
+    FILE* In = fopen (Name, "r");
+    if (In == 0) {
+        Error ("Cannot open temporary file '%s': %s", Name, strerror (errno));
+    }
+    while ((Count = fread (Buf, 1, sizeof (Buf), In)) > 0) {
+        fwrite (Buf, 1, Count, F);
+    }
+    fclose (In);
+}
+
+
+
+static void FindLibInfo (void)
+/* Find the file that tells what the functions of cc65's libraries do */
+{
+    SearchPaths* Paths = NewSearchPath ();
+    AddSearchPathFromEnv (Paths, "CA65_INC");
+    AddSubSearchPathFromEnv (Paths, "CC65_HOME", "asminc");
+#if defined(CA65_INC) && !defined(_WIN32) && !defined(_AMIGA)
+    AddSearchPath (Paths, CA65_INC);
+#endif
+    AddSubSearchPathFromBin (Paths, "asminc");
+    LibInfo = SearchFile (Paths, "library.info");
+    if (LibInfo == 0) {
+        Error ("Cannot find 'library.info' in the directory 'asminc'");
+    }
+}
+
+
+
+static void ModuleInfo (void)
+/* Let the linker write what the object files and libraries contain */
+{
+    unsigned I;
+    CmdDesc Cmd;
+
+    /* All options, since they may contain search paths and more files */
+    CopyArgs (&Cmd, &LD65, LD65.ArgCount, 0);
+    CmdAddArg2 (&Cmd, "--program-info-out", ModInfo);
+    if (!NoTargetLib) {
+        CmdAddArg2 (&Cmd, "--program-info-lib", N816_LIB);
+        CmdAddArg2 (&Cmd, "--program-info-lib", TargetLib);
+    }
+    for (I = 0; I < LD65.FileCount; ++I) {
+        if (LD65.Files[I]) {
+            CmdAddArg (&Cmd, LD65.Files[I]);
+        }
+    }
+    if (!NoTargetLib) {
+        CmdAddArg (&Cmd, N816_LIB);
+        CmdAddArg (&Cmd, TargetLib);
+    }
+    CmdAddArg (&Cmd, 0);
+    ExecProgram (&Cmd);
+    FreeArgs (&Cmd);
+}
+
+
+
+static void FunctionInfo (int Round)
+/* Let the compiler write what the C files do */
+{
+    unsigned I;
+    FILE* F;
+
+    for (I = 0; I < CFileCount; ++I) {
+        const CFile* C = &CFiles[I];
+        CmdDesc Cmd;
+        CopyArgs (&Cmd, &CC65, C->CCArgCount, 0);
+        CmdSetTarget (&Cmd, Target);
+        CmdAddArg2 (&Cmd, "--program-info-out", C->InfoName);
+        if (Round > 0) {
+            CmdAddArg2 (&Cmd, "--program-info", LibInfo);
+            CmdAddArg2 (&Cmd, "--program-info", ProgInfo);
+        }
+        CmdSetOutput (&Cmd, C->AsmName);
+        CmdAddArg (&Cmd, C->Name);
+        CmdAddArg (&Cmd, 0);
+        ExecProgram (&Cmd);
+        FreeArgs (&Cmd);
+    }
+
+    /* All of it into one file */
+    F = fopen (ProgInfo, "w");
+    if (F == 0) {
+        Error ("Cannot create temporary file '%s': %s", ProgInfo, strerror (errno));
+    }
+    AddFileTo (F, ModInfo);
+    for (I = 0; I < CFileCount; ++I) {
+        AddFileTo (F, CFiles[I].InfoName);
+    }
+    if (ferror (F) != 0 || fclose (F) != 0) {
+        Error ("Cannot write to temporary file '%s': %s", ProgInfo, strerror (errno));
+    }
+}
+
+
+
+static unsigned FrameSize (const char* AsmName)
+/* Return the bytes that the compiler has reserved in the zero page. They are in
+** the output for one of the files. Return 0 if this is another one.
+*/
+{
+    char Buf[256];
+    unsigned Size = 0;
+    FILE* F = fopen (AsmName, "r");
+    if (F == 0) {
+        Error ("Cannot open temporary file '%s': %s", AsmName, strerror (errno));
+    }
+    while (fgets (Buf, sizeof (Buf), F) != 0) {
+        if (sscanf (Buf, "zframe: .res %u", &Size) == 1) {
+            break;
+        }
+    }
+    fclose (F);
+    return Size;
+}
+
+
+
+static unsigned CompileFiles (int First)
+/* Compile and assemble the C files with all that is known now. Return the bytes
+** that they use in the zero page.
+*/
+{
+    unsigned I;
+    unsigned Used = 0;
+    char Size[16];
+
+    sprintf (Size, "%u", ZPFrame);
+    for (I = 0; I < CFileCount; ++I) {
+        const CFile* C = &CFiles[I];
+        CmdDesc Cmd;
+
+        CopyArgs (&Cmd, &CC65, C->CCArgCount, First);
+        CmdSetTarget (&Cmd, Target);
+        if (First && (DepName || FullDepName)) {
+            char* ObjName = MakeFilename (C->Name, ".o");
+            CmdAddArg2 (&Cmd, "--dep-target", ObjName);
+            xfree (ObjName);
+        }
+        CmdAddArg2 (&Cmd, "--program-info", LibInfo);
+        CmdAddArg2 (&Cmd, "--program-info", ProgInfo);
+        CmdAddArg2 (&Cmd, "--zp-frame", Size);
+        if (!First) {
+            CmdAddArg (&Cmd, "--no-warnings");
+        }
+        CmdSetOutput (&Cmd, C->AsmName);
+        CmdAddArg (&Cmd, C->Name);
+        CmdAddArg (&Cmd, 0);
+        ExecProgram (&Cmd);
+        FreeArgs (&Cmd);
+        Used += FrameSize (C->AsmName);
+
+        CopyArgs (&Cmd, &CA65, C->CAArgCount, 1);
+        CmdSetTarget (&Cmd, Target);
+        CmdSetOutput (&Cmd, C->ObjName);
+        CmdAddArg (&Cmd, C->AsmName);
+        CmdAddArg (&Cmd, 0);
+        ExecProgram (&Cmd);
+        FreeArgs (&Cmd);
+    }
+    return Used;
+}
+
+
+
+static int LinkProgram (unsigned Used)
+/* Link the program. Return false if the zero page must be used less */
+{
+    unsigned long Missing = 0;
+    CmdDesc Cmd;
+    FILE* F;
+    int Status;
+
+    /* Without a variable in the zero page there is nothing to try */
+    CopyArgs (&Cmd, &LD65, LD65.ArgCount, 1);
+    if (ZPFrame > 0) {
+        CmdAddArg2 (&Cmd, "--zp-overflow-out", ZPOverflow);
+    }
+    CmdAddArg (&Cmd, 0);
+    Status = TryProgram (&Cmd);
+    FreeArgs (&Cmd);
+    if (Status == 0) {
+        return 1;
+    }
+
+    /* Was it the zero page? */
+    F = ZPFrame > 0 ? fopen (ZPOverflow, "r") : 0;
+    if (F == 0) {
+        exit (Status);
+    }
+    if (fscanf (F, "%lu", &Missing) != 1 || Missing == 0) {
+        Error ("Cannot read temporary file '%s'", ZPOverflow);
+    }
+    fclose (F);
+    remove (ZPOverflow);
+    if (Used > ZPFrame) {
+        Used = ZPFrame;
+    }
+    ZPFrame = Missing < Used ? Used - (unsigned) Missing : 0;
+    if (ZPFrameGiven) {
+        Warning ("The zero page is full, --zp-frame %u is used", ZPFrame);
+        ZPFrameGiven = 0;
+    }
+    return 0;
+}
+
+
+
+static void CompileProgram (void)
+/* Compile all C files that were remembered, and link the program */
+{
+    unsigned I;
+    int First = 1;
+
+    /* Temporary files */
+    for (I = 0; I < CFileCount; ++I) {
+        CFile* C = &CFiles[I];
+        C->AsmName  = TmpFileFor (C->Name, ".s");
+        C->ObjName  = TmpFileFor (C->Name, ".o");
+        C->InfoName = TmpFileFor (C->Name, ".inf");
+    }
+    ProgInfo   = TmpFileFor (CFiles[0].Name, ".inf");
+    ModInfo    = TmpFileFor (CFiles[0].Name, ".inf");
+    ZPOverflow = TmpFileFor (CFiles[0].Name, ".inf");
+
+    /* What do we have? The second time the compiler knows who calls whom, and
+    ** can say how a function is called best.
+    */
+    SetTargetFiles ();
+    FindLibInfo ();
+    ModuleInfo ();
+    FunctionInfo (0);
+    FunctionInfo (1);
+
+    /* The files to link are complete now */
+    for (I = 0; I < CFileCount; ++I) {
+        LD65.Files[CFiles[I].LDIndex] = xstrdup (CFiles[I].ObjName);
+    }
+    PrepareLink ();
+
+    /* Compile and link it until the zero page suffices */
+    while (!LinkProgram (CompileFiles (First))) {
+        First = 0;
+    }
+}
+
+
+
+/*****************************************************************************/
 /*                                   Code                                    */
 /*****************************************************************************/
 
@@ -868,6 +1340,7 @@ static void Usage (void)
             "  --data-name seg\t\tSet the name of the DATA segment\n"
             "  --debug\t\t\tDebug mode\n"
             "  --debug-info\t\t\tAdd debug info\n"
+            "  --fast\t\t\tFast code: -Oirs --codesize 300\n"
             "  --feature name\t\tSet an emulation feature\n"
             "  --force-import sym\t\tForce an import of symbol 'sym'\n"
             "  --help\t\t\tHelp (this text)\n"
@@ -883,6 +1356,7 @@ static void Usage (void)
             "  --module-id id\t\tSpecify a module ID for the linker\n"
             "  --no-target-lib\t\tDon't link the target library\n"
             "  --no-utf8\t\t\tDisable use of UTF-8 in diagnostics\n"
+            "  --no-whole-program\t\t65816: Compile each C file on its own\n"
             "  --o65-model model\t\tOverride the o65 model\n"
             "  --obj file\t\t\tLink this object file\n"
             "  --obj-path path\t\tSpecify an object file search path\n"
@@ -891,17 +1365,29 @@ static void Usage (void)
             "  --register-vars\t\tEnable register variables\n"
             "  --rodata-name seg\t\tSet the name of the RODATA segment\n"
             "  --signed-chars\t\tDefault characters are signed\n"
+            "  --small\t\t\tSmall code: -Oirs --codesize 50\n"
             "  --standard std\t\tLanguage standard (c89, c99, cc65)\n"
             "  --start-addr addr\t\tSet the default start address\n"
             "  --static-locals\t\tMake local variables static\n"
             "  --target sys\t\t\tSet the target system\n"
+            "  --target-lib name\t\tUse this library instead of the target's one\n"
             "  --version\t\t\tPrint the version number\n"
             "  --verbose\t\t\tVerbose mode\n"
             "  --warn-align-waste\t\tPrint bytes \"wasted\" for alignment\n"
             "  --warnings-as-errors\t\tTreat warnings as errors\n"
             "  --zeropage-label name\t\tDefine and export a ZEROPAGE segment label\n"
-            "  --zeropage-name seg\t\tSet the name of the ZEROPAGE segment\n",
+            "  --zeropage-name seg\t\tSet the name of the ZEROPAGE segment\n"
+            "  --zp-frame n\t\t\t65816: Zero page for variables (default 80 bytes)\n",
             ProgName);
+}
+
+
+
+static void AddOptimization (const char* Arg)
+/* Pass an -O option to the compiler */
+{
+    CmdAddArg (&CC65, Arg);
+    Optimizing = 1;
 }
 
 
@@ -1049,6 +1535,9 @@ static void OptColor(const char* Opt, const char* Arg)
 static void OptCPU (const char* Opt attribute ((unused)), const char* Arg)
 /* Handle the --cpu option */
 {
+    /* Remember it. The tools will complain if it is unknown */
+    Processor = FindCPU (Arg);
+
     /* Add the cpu type to the assembler and compiler */
     CmdAddArg2 (&CA65, "--cpu", Arg);
     CmdAddArg2 (&CC65, "--cpu", Arg);
@@ -1115,6 +1604,16 @@ static void OptDebugInfo (const char* Opt attribute ((unused)),
     CmdAddArg (&CC65, "-g");
     CmdAddArg (&CA65, "-g");
     CmdAddArg (&CO65, "-g");
+}
+
+
+
+static void OptFast (const char* Opt attribute ((unused)),
+                     const char* Arg attribute ((unused)))
+/* Fast code that may be larger */
+{
+    AddOptimization ("-Oirs");
+    CmdAddArg2 (&CC65, "--codesize", "300");
 }
 
 
@@ -1264,6 +1763,15 @@ static void OptNoUtf8 (const char* Opt attribute ((unused)),
 
 
 
+static void OptNoWholeProgram (const char* Opt attribute ((unused)),
+                               const char* Arg attribute ((unused)))
+/* 65816: compile each C file on its own */
+{
+    WholeProgram = 0;
+}
+
+
+
 static void OptO65Model (const char* Opt attribute ((unused)), const char* Arg)
 /* Handle the --o65-model option */
 {
@@ -1358,6 +1866,16 @@ static void OptSignedChars (const char* Opt attribute ((unused)),
 
 
 
+static void OptSmall (const char* Opt attribute ((unused)),
+                      const char* Arg attribute ((unused)))
+/* The smallest code */
+{
+    AddOptimization ("-Oirs");
+    CmdAddArg2 (&CC65, "--codesize", "50");
+}
+
+
+
 static void OptStandard (const char* Opt attribute ((unused)), const char* Arg)
 /* Set the language standard */
 {
@@ -1399,6 +1917,14 @@ static void OptTarget (const char* Opt attribute ((unused)), const char* Arg)
 
 
 
+static void OptTargetLib (const char* Opt attribute ((unused)), const char* Arg)
+/* Use another library instead of that of the target */
+{
+    OtherTargetLib = Arg;
+}
+
+
+
 static void OptVerbose (const char* Opt attribute ((unused)),
                         const char* Arg attribute ((unused)))
 /* Verbose mode (compiler, assembler, linker) */
@@ -1433,6 +1959,17 @@ static void OptZeropageName (const char* Opt attribute ((unused)), const char* A
 /* Handle the --zeropage-name option */
 {
     CmdAddArg2 (&CO65, "--zeropage-name", Arg);
+}
+
+
+
+static void OptZPFrame (const char* Opt, const char* Arg)
+/* 65816: how many bytes of the zero page may be used for variables */
+{
+    if (sscanf (Arg, "%u", &ZPFrame) != 1 || ZPFrame > 200) {
+        Error ("Invalid argument to %s: %s", Opt, Arg);
+    }
+    ZPFrameGiven = 1;
 }
 
 
@@ -1486,6 +2023,7 @@ int main (int argc, char* argv [])
         { "--data-name",           1, OptDataName           },
         { "--debug",               0, OptDebug              },
         { "--debug-info",          0, OptDebugInfo          },
+        { "--fast",                0, OptFast               },
         { "--feature",             1, OptFeature            },
         { "--force-import",        1, OptForceImport        },
         { "--help",                0, OptHelp               },
@@ -1501,6 +2039,7 @@ int main (int argc, char* argv [])
         { "--module-id",           1, OptModuleId           },
         { "--no-target-lib",       0, OptNoTargetLib        },
         { "--no-utf8",             0, OptNoUtf8             },
+        { "--no-whole-program",    0, OptNoWholeProgram     },
         { "--o65-model",           1, OptO65Model           },
         { "--obj",                 1, OptObj                },
         { "--obj-path",            1, OptObjPath            },
@@ -1509,14 +2048,17 @@ int main (int argc, char* argv [])
         { "--register-vars",       0, OptRegisterVars       },
         { "--rodata-name",         1, OptRodataName         },
         { "--signed-chars",        0, OptSignedChars        },
+        { "--small",               0, OptSmall              },
         { "--standard",            1, OptStandard           },
         { "--start-addr",          1, OptStartAddr          },
         { "--static-locals",       0, OptStaticLocals       },
         { "--target",              1, OptTarget             },
+        { "--target-lib",          1, OptTargetLib          },
         { "--verbose",             0, OptVerbose            },
         { "--version",             0, OptVersion            },
         { "--zeropage-label",      1, OptZeropageLabel      },
         { "--zeropage-name",       1, OptZeropageName       },
+        { "--zp-frame",            1, OptZPFrame            },
         { "--warn-align-waste",    0, OptWarnAlignWaste     },
         { "--warnings-as-errors",  0, OptWarningsAsErrors   },
     };
@@ -1601,7 +2143,7 @@ int main (int argc, char* argv [])
 
                 case 'O':
                     /* Optimize code (compiler, also covers -Oi and others) */
-                    CmdAddArg (&CC65, Arg);
+                    AddOptimization (Arg);
                     break;
 
                 case 'S':
@@ -1723,8 +2265,13 @@ int main (int argc, char* argv [])
             switch (GetTypeOfFile (Arg)) {
 
                 case FILETYPE_C:
-                    /* Compile the file */
-                    Compile (Arg);
+                    /* Compile the file, or remember it for later */
+                    CheckTarget ();
+                    if (IsProgram ()) {
+                        AddToProgram (Arg);
+                    } else {
+                        Compile (Arg);
+                    }
                     break;
 
                 case FILETYPE_ASM:
@@ -1766,6 +2313,13 @@ int main (int argc, char* argv [])
         Warning ("No input files");
     }
 
+    /* Files that wait for the end of the command line, and then there was -c */
+    if (!DoLink) {
+        for (I = 0; I < CFileCount; ++I) {
+            Compile (CFiles[I].Name);
+        }
+    }
+
     /* Link the given files if requested and if we have any */
     if (DoLink && LD65.FileCount > 0) {
         /*
@@ -1773,7 +2327,11 @@ int main (int argc, char* argv [])
         ** RemoveTempFiles() as an atexit() handler.
         */
         atexit (RemoveTempFiles);
-        Link ();
+        if (CFileCount > 0) {
+            CompileProgram ();
+        } else {
+            Link ();
+        }
     }
 
     if (OutputDirectory != NULL) {

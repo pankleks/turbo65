@@ -3018,6 +3018,58 @@ static Node* InBounds (Node* N, int Size)
     return N8_Node (N_ADD, 2, N8_Ext (Sum, 2, 1), N8_Addr (A.S, A.V));
 }
 
+static int Access8 (const Node* A, int Size, int R, Node* Value, int* Good)
+{
+    int64_t Off = 0;
+    if (A->Op == N_ADD && A->B->Op == N_CONST) {
+        Off = Signed (A->B->V, 2);
+        A = A->A;
+    }
+    if (A->Op != N_VREG || A->R != R) {
+        return 0;
+    }
+    if (InBounds (Value, Size + (int) Off) == Value || Off < 0) {
+        *Good = 0;
+    }
+    return 1;
+}
+
+static int Accesses (const Node* N, int R, Node* Value, int* Good)
+/* How often is there an access to what the register, or it + a number, points to? Good is 0 if one does not tell that Value, the
+** address in the register, has a byte as the index
+*/
+{
+    int Count = 0;
+    if (N == 0) {
+        return 0;
+    }
+    if (N->Op == N_LOAD) {
+        Count = Access8 (N->A, N->Size, R, Value, Good);
+    }
+    return Count + Accesses (N->A, R, Value, Good) + Accesses (N->B, R, Value, Good);
+}
+
+static Node* OnlyAccesses (Node* Value, int R)
+/* r = &a[n].x: the same as in InBounds () if the register is only used for accesses, as in a[n].x += 5 */
+{
+    int I, J, Good = 1;
+    for (I = 0; I < F->StCount && Good; ++I) {
+        const Stmt* S = F->St[I];
+        int Uses = N8_StUses (S, R);
+        if (Uses) {
+            Uses -= Accesses (S->A, R, Value, &Good) + Accesses (S->B, R, Value, &Good);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                Uses -= Accesses (S->Arg[J], R, Value, &Good);
+            }
+            if (S->Op == S_STORE) {
+                Uses -= Access8 (S->A, S->Size, R, Value, &Good);
+            }
+            Good &= Uses == 0;
+        }
+    }
+    return Good ? InBounds (Value, 1) : Value;
+}
+
 static Node* AllInBounds (Node* N)
 {
     Node *A, *B;
@@ -3051,6 +3103,8 @@ static void Bounds8 (void)
         }
         if (S->Op == S_STORE) {
             S->A = InBounds (S->A, S->Size);
+        } else if (S->Op == S_ASSIGN && S->A->Op == N_ADD && S->A->Size == 2) {
+            S->A = OnlyAccesses (S->A, S->R);
         }
     }
 }
@@ -3655,6 +3709,9 @@ void N8_Optimize (Fn* Func)
     SimplifyWithRanges ();
     if (N8_Byte) {
         Bounds8 ();
+        SimplifyWithRanges ();
+        for (I = 0; I < 200 && Addresses (); ++I) {
+        }
         KeepLoads ();
         SimplifyWithRanges ();
     }

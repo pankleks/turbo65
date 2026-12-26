@@ -1221,7 +1221,7 @@ static long Sizes (int Emit)
             case I_BCS: case I_BMI: case I_BPL: case I_BVC: case I_BVS: case I_LABEL:
                 break;
             case I_LDX: case I_LDY: case I_CPX: case I_CPY: case I_CMP: case I_BIT: case I_TSB: case I_TRB: case I_INX: case I_INY:
-            case I_DEX: case I_DEY: case I_TAX: case I_TAY: case I_TXY: case I_TYX: case I_ASM: case I_JSR: case I_MVN:
+            case I_DEX: case I_DEY: case I_TAX: case I_TAY: case I_TXY: case I_TYX: case I_ASM: case I_JSR: case I_MVN: case I_XBA:
                 FlagM = 0;
                 break;
             case I_INC: case I_DEC: case I_ASL: case I_LSR: case I_ROL: case I_ROR:

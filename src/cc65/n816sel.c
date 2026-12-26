@@ -1470,7 +1470,7 @@ static void EvalA (Node* N, int Need)
     if (N->Op >= N_ADD && F->ICount > 1 && F->I[F->ICount - 1].Op == I_LDA && F->I[F->ICount - 2].Op == I_XBA) {
         Flags = 0;
     }
-    if (F->ICount && (F->I[F->ICount - 1].Op == I_LABEL ||
+    if (F->ICount && (F->I[F->ICount - 1].Op == I_LABEL || F->I[F->ICount - 1].Op == I_XBA ||      /* (XBA: the flags of the low byte) */
                       (F->I[F->ICount - 1].Op == I_JSR && strcmp (F->I[F->ICount - 1].Sym, "n8sext") != 0))) {
         Flags = 0;
     }

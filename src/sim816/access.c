@@ -40,6 +40,10 @@
 /* The bytes that Watch() was called for */
 static unsigned char Watched[0x10000];
 
+/* The file for the accesses, stderr if there is none, and their count there */
+static FILE* OutFile = 0;
+static unsigned OutCount = 0;
+
 
 
 void Watch (unsigned Addr, unsigned Count)
@@ -52,11 +56,27 @@ void Watch (unsigned Addr, unsigned Count)
 
 
 
+int WatchOut (const char* Name)
+/* Write the accesses to this file, but not more than 200000 of them. Return
+** false if it can't be created.
+*/
+{
+    OutFile = fopen (Name, "w");
+    return OutFile != 0;
+}
+
+
+
 static void Note (char Kind, unsigned Addr, unsigned Size)
 /* Print an access to the watched bytes */
 {
     if (Addr < 0x10000 && (Watched[Addr] || (Size == 2 && Watched[(Addr + 1) & 0xFFFF]))) {
-        fprintf (stderr, "%c %04X %u\n", Kind, Addr, Size);
+        if (OutFile == 0) {
+            fprintf (stderr, "%c %04X %u\n", Kind, Addr, Size);
+        } else if (OutCount < 200000) {
+            fprintf (OutFile, "%c %04X %u\n", Kind, Addr, Size);
+            ++OutCount;
+        }
     }
 }
 

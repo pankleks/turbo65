@@ -62,6 +62,7 @@
 static int                PrintCycles = 0;
 static unsigned long long MaxCycles   = 0;
 static unsigned long long IRQCycles   = 0;
+static unsigned           IRQRandom   = 0;
 static int                OneBank     = 0;
 static int                Watching    = 0;
 static const char*        ProfileName = 0;
@@ -123,10 +124,12 @@ static void Usage (void)
             "  --functions name\tPrint calls, cycles and bytes of the C functions\n"
             "  --help\t\tHelp (this text)\n"
             "  --irq num\t\tAn interrupt every num cycles\n"
+            "  --irq-random num\tAn interrupt after each 1 to num instructions\n"
             "  --one-bank\t\tAn access to data outside of bank 0 is an error\n"
             "  --profile name\tPrint the cycles of the code behind each label\n"
             "  --version\t\tPrint the version number\n"
             "  --watch addr[,num]\tPrint each access to these num bytes\n"
+            "  --watch-out name\tWrite the accesses to a file, up to 200000\n"
             "\n"
             "The name is that of a label file, made by ld65 -Ln name. All is printed to\n"
             "stderr. The exit code is that of the program, %d for too many cycles, %d if\n"
@@ -184,6 +187,14 @@ static void OptIRQ (const char* Opt, const char* Arg)
 
 
 
+static void OptIRQRandom (const char* Opt, const char* Arg)
+/* Request interrupts after different counts of instructions */
+{
+    IRQRandom = (unsigned) GetNum (Opt, Arg);
+}
+
+
+
 static void OptOneBank (const char* Opt attribute ((unused)),
                         const char* Arg attribute ((unused)))
 /* An access to data outside of bank 0 is an error */
@@ -221,6 +232,16 @@ static void OptWatch (const char* Opt, const char* Arg)
     }
     Watch (Addr, Count);
     Watching = 1;
+}
+
+
+
+static void OptWatchOut (const char* Opt attribute ((unused)), const char* Arg)
+/* Write the accesses to a file */
+{
+    if (!WatchOut (Arg)) {
+        AbEnd ("Cannot create '%s'", Arg);
+    }
 }
 
 
@@ -425,10 +446,12 @@ int main (int argc, char* argv[])
         { "--functions",        1,      OptFunctions            },
         { "--help",             0,      OptHelp                 },
         { "--irq",              1,      OptIRQ                  },
+        { "--irq-random",       1,      OptIRQRandom            },
         { "--one-bank",         0,      OptOneBank              },
         { "--profile",          1,      OptProfile              },
         { "--version",          0,      OptVersion              },
         { "--watch",            1,      OptWatch                },
+        { "--watch-out",        1,      OptWatchOut             },
     };
 
     CPU816Regs R;
@@ -436,6 +459,8 @@ int main (int argc, char* argv[])
     const char* Name = 0;
     unsigned long long Cycles = 0;
     unsigned long long NextIRQ;
+    unsigned RandomIRQ = 1;             /* Instructions to the next interrupt */
+    uint32_t Random = 12345;
 
     /* Initialize the cmdline module */
     InitCmdLine (&argc, &argv, "sim816");
@@ -521,6 +546,20 @@ int main (int argc, char* argv[])
         if (NextIRQ != 0 && Cycles >= NextIRQ) {
             IRQRequest = 1;
             NextIRQ = Cycles + IRQCycles;
+        }
+
+        if (IRQRandom != 0) {
+            if (!IRQRequest && (R.E || (R.P & 0x04) != 0)) {
+                /* Not while an interrupt is served, and leave time for the
+                ** program after it
+                */
+                RandomIRQ += 2;
+            }
+            if (--RandomIRQ == 0) {
+                IRQRequest = 1;
+                Random = Random * 1103515245U + 12345U;
+                RandomIRQ = 1 + (Random >> 8) % IRQRandom;
+            }
         }
 
         if ((OneBank || Watching) && !(IRQRequest && (R.P & 0x04) == 0) && !CheckAccess (OneBank)) {

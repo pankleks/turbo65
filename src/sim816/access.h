@@ -36,6 +36,11 @@
 void Watch (unsigned Addr, unsigned Count);
 /* Print all accesses to these bytes from now on */
 
+int WatchOut (const char* Name);
+/* Write the accesses to this file, but not more than 200000 of them. Return
+** false if it can't be created.
+*/
+
 int CheckAccess (int OneBank);
 /* Look at the data that the next instruction reads and writes. Return false if
 ** OneBank is set, and an instruction in the native mode reaches data outside of

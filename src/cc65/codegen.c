@@ -1658,7 +1658,7 @@ void g_scale (unsigned flags, long val)
 {
     if (N8) {
         if (val > 1) {
-            g_mul (flags | CF_CONST, val);
+            N8_Rec (R_MUL, flags | CF_CONST, val, 1, 0);        /* (1: the size of an element) */
         } else if (val < -1) {
             g_div (flags | CF_CONST, -val);
         }

@@ -592,39 +592,33 @@ static int Index (Node* N, int OnlyX)
     return LastIdx = Y ? AM_Y : AM_X;
 }
 
-static long StrideOf (const Node* N)
-{
-    if (N->Op == N_SHL && N->B->Op == N_CONST) {
-        return 1L << N->B->V;
-    }
-    if (N->Op == N_MUL && N->B->Op == N_CONST) {
-        return N->B->V;
-    }
-    if (N->Op == N_ADD) {
-        long A = StrideOf (N->A), B = StrideOf (N->B);
-        return A < B ? A : B;
-    }
-    return 1;
-}
-
 static int IsStaticAddr (const Node* N)
 {
     return N->Op == N_ADDR && !IsStackSym (N);
 }
 
+/* The CPU adds an index of 16 bits to an address of 16 bits, and what goes beyond $FFFF is in the next bank, where the C program
+** has nothing. So the sum must not wrap around: neither of the two may be a negative number on its way to an address, unless it is
+** certain that the other one is not large enough to bring it back over 0. (With an operand in the zero page and X the sum stays in
+** bank 0.) The addresses that a program computes lie above the zero page and the CPU's stack.
+*/
+#define LOWEST          0x200
+
 static int IndexedOK (const Node* N)
-/* Address index + variable: may the CPU add them? It does not wrap around at 64 KB, so the index must not be negative. If the
-** offset lies within an element, a negative one would be outside of the variable anyway
+/* Address index + variable: may the CPU add them? The object begins at the variable, the memory that is meant is T bytes behind that,
+** T >= 0. The index is T - V, V the offset at the variable: it is a negative number only if T < V. T is V + some multiple of
+** N8_StepOf, so if V is less than that, T cannot be less than V.
 */
 {
-    long Min, Max;
+    long Min, Max, Step;
     if (!IsStaticAddr (N->B)) {
         return 0;
     }
-    if (N->B->V < 0) {
-        return N->B->V >= -0x200 && !AddrOpnd (N->B).Zp;                /* (no variable is below $0200) */
+    if (N->B->V <= 0) {                 /* the index is T - V, not negative, and the address with V not below 0 */
+        return N->B->V == 0 || (N->B->V >= -LOWEST && !AddrOpnd (N->B).Zp);
     }
-    if (N->B->V < StrideOf (N->A)) {
+    Step = N8_StepOf (N->A);
+    if (Step == 0 || N->B->V < Step) {
         return 1;
     }
     N8_Range (N->A, &Min, &Max);
@@ -636,31 +630,35 @@ static int IsZpReg (const Node* N)
     return N->Op == N_VREG && !F->V[N->R].OnStack && (LOC_KIND (F->V[N->R].Loc) == LOC_SCRATCH || LOC_KIND (F->V[N->R].Loc) == LOC_ZP);
 }
 
-static int NotNegative (const Node* N)
-{
-    long Min, Max;
-    N8_Range (N, &Min, &Max);
-    return Min >= 0;
-}
-
 static int SmallOffset (const Node* N)
-/* pointer + constant that the CPU may add */
+/* value + constant that the CPU may add: the value is the address - the constant */
 {
     long Min, Max;
     if (N->Op != N_ADD || N->B->Op != N_CONST) {
         return 0;
     }
-    if (N->B->V < 0x8000) {
+    if (N->B->V <= LOWEST || (N->B->V < 0x8000 && N8_IsCPointer (F, N->A))) {
         return 1;
     }
     N8_Range (N->A, &Min, &Max);
     return Min >= 0 && Max + N->B->V <= 0xFFFF;
 }
 
-static int StackIndex (const Node* N, long* Off)
-/* Address index + array on the C stack, with an index that cannot be negative */
+static int IndirectOK (const Node* P, const Node* I)
+/* (P),y with I in Y: P is the address - I */
 {
-    if (N->Op == N_ADD && IsStackSym (N->B) && (NotNegative (N->A) || N->B->V < StrideOf (N->A))) {
+    long Min, Max;
+    if (!IsZpReg (P)) {
+        return 0;
+    }
+    N8_Range (I, &Min, &Max);
+    return Min >= 0 && (Max <= LOWEST || N8_IsCPointer (F, P));
+}
+
+static int StackIndex (const Node* N, long* Off)
+/* Address index + array on the C stack: Y gets the distance from c_sp, that is a small number whatever the index is */
+{
+    if (N->Op == N_ADD && IsStackSym (N->B)) {
         *Off = N->B->S->Loc + N->B->V + Pushed;
         return 1;
     }
@@ -685,10 +683,7 @@ static int AddrKind (Node* A)
     if (SmallOffset (A) && XLoadable (A->A)) {
         return 2;
     }
-    if (A->Op == N_ADD && IsZpReg (A->A) && XLoadable (A->B) && NotNegative (A->B)) {
-        return 2;
-    }
-    if (A->Op == N_ADD && IsZpReg (A->B) && XLoadable (A->A) && NotNegative (A->A)) {
+    if (A->Op == N_ADD && ((IndirectOK (A->A, A->B) && XLoadable (A->B)) || (IndirectOK (A->B, A->A) && XLoadable (A->A)))) {
         return 2;
     }
     return XLoadable (A) ? 2 : 0;
@@ -747,7 +742,7 @@ static Opnd Addr (Node* A, int OnlyX)
         return NumOpnd (A->B->V, Mode);
     }
     if (!OnlyX && A->Op == N_ADD && !Holds (&Now.X, A, 2)) {
-        Node* P = IsZpReg (A->A) && NotNegative (A->B) ? A->A : IsZpReg (A->B) && NotNegative (A->A) ? A->B : 0;
+        Node* P = IndirectOK (A->A, A->B) ? A->A : IndirectOK (A->B, A->A) ? A->B : 0;
         if (P) {
             LoadIndex (P == A->A ? A->B : A->A, 1);
             O = StaticPlace (F->V[P->R].Loc, (int) P->V);

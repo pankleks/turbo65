@@ -73,6 +73,14 @@ int N8_HasLoad (const Node* N, int VolatileOnly)
     return N8_HasLoad (N->A, VolatileOnly) || N8_HasLoad (N->B, VolatileOnly);
 }
 
+int N8_IsCPointer (const Fn* F, const Node* N)
+/* Is the value one that the C program has as a pointer? The address of an object, then. (Sums on the way to an address may be anything:
+** in p[i + j] p + i can be below p's object, even below 0.)
+*/
+{
+    return N->Op == N_ADDR || (N->Op == N_LOAD && N->Uns && N->Size == 2) || (N->Op == N_VREG && F->V[N->R].Ptr && N->V == 0);
+}
+
 int N8_Uses (const Node* N, int R)
 /* How often does the tree read a register? */
 {
@@ -108,15 +116,31 @@ static long Gcd (long A, long B)
     return A < 0 ? -A : A;
 }
 
-static long StepOf (const Node* N)
-/* The value is a multiple of the result (0: it is 0) */
+static long LowBit (long V)
 {
-    long A, B;
+    V &= 0xFFFF;
+    return V & -V;
+}
+
+long N8_StepOf (const Node* N)
+/* The distance from the beginning of an object to the memory that the program names with this value in the address is a constant + a
+** multiple of the result (0: it is the constant alone).
+**
+** Values wrap around at 16 bits. A multiple of a power of two is one behind that as well: this needs no more proof. i * 3 is not, 65538
+** is 2. But where the parser multiplied an index by the size of an element (Uns), the C program names an element of an object, and
+** that one is a true multiple away, whatever the sum does on its way. A sum has the greatest common divisor of its parts, not the
+** smallest of them: 3 and 4 make -1.
+*/
+{
     switch (N->Op) {
-        case N_CONST:   return Signed (N->V, N->Size) < 0 ? -Signed (N->V, N->Size) : N->V;
-        case N_SHL:     return N->B->Op == N_CONST ? StepOf (N->A) << N->B->V : 1;
-        case N_MUL:     A = StepOf (N->A); B = StepOf (N->B); return A * B > 0x4000 ? 1 : A * B;
-        case N_ADD: case N_SUB: return Gcd (StepOf (N->A), StepOf (N->B));
+        case N_CONST: {
+            long V = Signed (N->V, N->Size);
+            return V >= -PULLED_MAX && V <= PULLED_MAX ? labs (V) : LowBit (V); }
+        case N_SHL:     return N->B->Op == N_CONST && N->B->V < 16 ? 1L << N->B->V : 1;
+        case N_MUL:     return N->B->Op != N_CONST || N->B->V <= 0 ? 1 : N->Uns && N->B->V <= 0x4000 ? N->B->V : LowBit (N->B->V);
+        case N_AND:     return N->B->Op == N_CONST && LowBit (N->B->V) ? LowBit (N->B->V) : 1;
+        case N_NEG:     return N8_StepOf (N->A);
+        case N_ADD: case N_SUB: return Gcd (N8_StepOf (N->A), N8_StepOf (N->B));
         default:        return 1;
     }
 }
@@ -156,7 +180,7 @@ static Place PlaceOf (const Node* A)
             P.Step = 0;
             return P;
         }
-        P.Step = Gcd (P.Step, StepOf (Rest));
+        P.Step = Gcd (P.Step, N8_StepOf (Rest));
     } else {
         P.Base = A;
     }
@@ -909,7 +933,12 @@ static Node* Simp (Node* N)
                     return Simp (N8_Node (N_NEG, Size, A, 0));
                 }
                 if (A->Op == N_ADD && A->B->Op == N_CONST) {
-                    return SimpAdd (N8_Node (N_ADD, Size, Simp (N8_Node (N_MUL, Size, A->A, B)), N8_Const (A->B->V * B->V, Size)));
+                    Node* M = N8_Node (N_MUL, Size, A->A, B);
+                    /* (still the multiple of an element's size, see N8_StepOf: no object is so long that a number up to this one
+                    ** could lead around the whole memory)
+                    */
+                    M->Uns = N->Uns && labs (Signed (A->B->V, Size)) <= PULLED_MAX / B->V;
+                    return SimpAdd (N8_Node (N_ADD, Size, Simp (M), N8_Const (A->B->V * B->V, Size)));
                 }
                 if (A->Op == N_MUL && A->B->Op == N_CONST) {
                     return Simp (N8_Node (N_MUL, Size, A->A, N8_Const (A->B->V * B->V, Size)));
@@ -1779,7 +1808,7 @@ static void SimplifyWithRanges (void)
 /*                           registers for variables                         */
 /*****************************************************************************/
 
-typedef struct { Sym8* S; int V, Size, Votes, R, Stored, Part; } Access;
+typedef struct { Sym8* S; int V, Size, Votes, R, Stored, Part, Ptr, Other; } Access;
 static Access* Acc;
 static int AccCount, AccMax;
 
@@ -1822,7 +1851,13 @@ static void NoteAccess (const Node* N, int Parent)
         if (N->Vol) {
             N->A->S->Taken = 1;
         } else {
-            FindAccess (N->A->S, N->A->V, N->Size)->Votes += Parent == 1 ? 1 : Parent == 2 ? -1 : 0;
+            Access* A = FindAccess (N->A->S, N->A->V, N->Size);
+            A->Votes += Parent == 1 ? 1 : Parent == 2 ? -1 : 0;
+            if (N->Uns) {
+                A->Ptr = 1;
+            } else {
+                A->Other = 1;
+            }
         }
         return;
     }
@@ -1957,6 +1992,7 @@ static void Promote (void)
                 F->V[A->R].Narrow = 1;
                 F->V[A->R].Uns = A->S->Param ? A->S->Uns : A->Votes >= 0;
             }
+            F->V[A->R].Ptr = A->Ptr && !A->Other;       /* (always read as a pointer) */
             if (A->S->Param) {
                 F->V[A->R].Param = 1 + A->S->Off + A->V;
                 F->V[A->R].Home = A->S;

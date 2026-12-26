@@ -178,6 +178,9 @@ void LoadExpr (unsigned Flags, struct ExprDesc* Expr)
         if (N8 && IsQualVolatile (Expr->Type)) {
             Flags |= CF_VOLATILE;
         }
+        if (N8 && IsTypePtr (Expr->Type)) {
+            Flags |= CF_POINTER;
+        }
         if (CS != 0 && !N8) {
             First = CS_GetEntryCount (CS->Code);
         }

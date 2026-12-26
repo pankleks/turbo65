@@ -85,10 +85,10 @@ static void PostDec (ExprDesc* Expr);
 unsigned CG_AddrModeFlags (const ExprDesc* Expr)
 /* Return the addressing mode flags for the given expression */
 {
-    if (N8 && IsQualVolatile (Expr->Type)) {
+    if (N8 && (IsQualVolatile (Expr->Type) || IsTypePtr (Expr->Type))) {
         ExprDesc E = *Expr;
         E.Type = type_int;
-        return CG_AddrModeFlags (&E) | CF_VOLATILE;
+        return CG_AddrModeFlags (&E) | (IsQualVolatile (Expr->Type) ? CF_VOLATILE : 0) | (IsTypePtr (Expr->Type) ? CF_POINTER : 0);
     }
     switch (ED_GetLoc (Expr)) {
         case E_LOC_NONE:        return CF_IMM;

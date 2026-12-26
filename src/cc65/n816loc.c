@@ -96,6 +96,7 @@ static Node* Before (int* At, Node* N)
     S->R = N8_NewReg (F, N->Size);
     F->V[S->R].Min = Min;
     F->V[S->R].Max = Max;
+    F->V[S->R].Ptr = N8_IsCPointer (F, N);
     S->A = N;
     N8_InsertStmt (F, (*At)++, S);
     return N8_Reg (F, S->R);

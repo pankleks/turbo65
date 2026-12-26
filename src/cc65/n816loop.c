@@ -511,6 +511,7 @@ static void Unite (void)
         A->Max = A->Max > B->Max ? A->Max : B->Max;
         A->Narrow = A->Narrow && B->Narrow && A->Uns == B->Uns;
         A->Phi |= B->Phi;
+        A->Ptr &= B->Ptr;
         Everywhere (S->A->R, S->R);
         F->St[I]->Op = S_NOP;
         F->St[I]->A = 0;

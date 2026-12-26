@@ -592,6 +592,7 @@ static Node* Leaf (Node* N)
         return N8_Ext (Leaf (N->A), N->Size, N->Uns);
     }
     R = N8_NewReg (F, N->Size);
+    F->V[R].Ptr = N8_IsCPointer (F, N);
     Assign (R, N);
     return N8_Reg (F, R);
 }
@@ -712,7 +713,8 @@ static Node* Load (Node* Addr, unsigned Flags)
     int Size = SizeOfFlags (Flags);
     Node* N = N8_Node (N_LOAD, Size, Addr, 0);
     N->Vol = (Flags & CF_VOLATILE) != 0 || (Addr->Op == N_CONST && (Addr->V & 0xFF00) == 0xD000);
-    if (N->Vol) {
+    N->Uns = (Flags & CF_POINTER) != 0 && Size == 2;
+    if (N->Vol) {                       /* (from here on it is read once, whatever becomes of the value: see N8_Optimize) */
         N = Leaf (N);
     }
     return Size == 1 ? N8_Ext (N, 2, (Flags & CF_UNSIGNED) != 0) : N;
@@ -1189,7 +1191,10 @@ static void Step (int At)
             N = Pop ();
             P = N8_Node (N_SUB, Size, ToSize (P, Size, Uns), ToSize (N, Size, Uns));
             break;
-        case R_MUL:  Binary (O, N_MUL, N_MUL);  break;
+        case R_MUL:
+            Binary (O, N_MUL, N_MUL);
+            P->Uns = O->Offs != 0;
+            break;
         case R_DIV:
             K = (O->Flags & CF_CONST) && Uns ? Power2 (O->Val) : -1;
             if (K >= 0) {

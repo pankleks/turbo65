@@ -94,7 +94,7 @@ struct Sym8 {
 typedef struct Node Node;
 struct Node {
     unsigned char   Op, Size;           /* Size of the value: 1, 2, 4 bytes */
-    unsigned char   Uns;                /* EXT: with zeros */
+    unsigned char   Uns;                /* EXT: with zeros; MUL: an index times the size of an element; LOAD: of a C pointer */
     unsigned char   Vol;                /* LOAD: a volatile object */
     Node*           A;
     Node*           B;
@@ -138,6 +138,7 @@ typedef struct {
     unsigned char   Cross;              /* lives across: CROSS_xxx */
     unsigned char   Entry;              /* its value at the entry is used */
     unsigned char   LowOnly;            /* no one reads its high byte, it may hold anything */
+    unsigned char   Ptr;                /* a pointer of the C program: it points into an object or just behind it */
     unsigned char   Static;             /* a static variable in the source: never on the C stack */
     long            Min, Max;           /* its values are in this range */
     long            Least, Most;        /* .. never outside this one, if Least < Most */
@@ -284,6 +285,9 @@ Node* N8_Simplify (Node* N);
 void  N8_Range (const Node* N, long* Min, long* Max);   /* of the value, seen as a signed number */
 int   N8_SameTree (const Node* A, const Node* B);
 int   N8_HasLoad (const Node* N, int VolatileOnly);
+int   N8_IsCPointer (const Fn* F, const Node* N);
+long  N8_StepOf (const Node* N);
+#define PULLED_MAX      4096            /* a number from an index that is taken to the address */
 int   N8_Uses (const Node* N, int R);
 int   N8_StUses (const Stmt* S, int R);
 void  N8_StNoteUses (const Stmt* S, unsigned* Use, const unsigned* Def);

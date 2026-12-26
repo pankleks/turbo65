@@ -133,6 +133,7 @@ void WriteAsmOutput (void)
     /* Output the global data segment */
     CHECK (!HaveGlobalCode ());
     OutputSegments (CS);
+    N8_OutputRoutines ();
 
     /* Output all global or referenced functions */
     SymTab = GetGlobalSymTab ();

@@ -97,6 +97,7 @@ void N8_Clear (const struct SegContext* S);
 
 void N8_Finish (void);                                  /* compile all functions */
 void N8_Output (const struct SegContext* S);              /* write a function's code */
+void N8_OutputRoutines (void);                          /* .. and what several functions share */
 
 /* ---- expression trees ------------------------------------------------------------------------------------------------------ */
 

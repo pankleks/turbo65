@@ -43,7 +43,9 @@
 
 /* cc65 */
 #include "codeseg.h"
+#include "error.h"
 #include "n816.h"
+#include "output.h"
 #include "segments.h"
 
 #define LONGEST         60              /* instructions of a routine */
@@ -67,6 +69,7 @@ static int*     Order;                  /* the items, sorted by what follows the
 static int*     Class;                  /* the same number for places with the same next N instructions */
 static int*     NewClass;
 static int      Number = 0;             /* of the routines */
+static FILE*    Text = 0;               /* .. what is written of them */
 
 static unsigned Hash (const Ins* P)
 {
@@ -301,11 +304,11 @@ static void Search (void)
 }
 
 static void Write (const char* Segment, const char* Name, const Ins* First, int N, int Return)
-/* The routine, as text of the file */
 {
-    static char Line[1000];
     Fn R;
-    FILE* T = tmpfile ();
+    if (Text == 0 && (Text = tmpfile ()) == 0) {
+        Fatal ("Cannot create a temporary file");
+    }
     memset (&R, 0, sizeof (R));
     R.I = xmalloc ((N + 1) * sizeof (Ins));
     memcpy (R.I, First, N * sizeof (Ins));
@@ -327,16 +330,23 @@ static void Write (const char* Segment, const char* Name, const Ins* First, int 
             if (First[N - 1].V & 0x10) { R.I[N].X = Size; }
         }
     }
-    N8_Print (&R, T);
-    rewind (T);
-    AddTextLine (".segment\t\"%s\"", Segment);
-    AddTextLine ("%s:", Name);
-    while (fgets (Line, sizeof (Line), T)) {
-        Line[strcspn (Line, "\n")] = 0;
-        AddTextLine ("%s", Line);
-    }
-    fclose (T);
+    fprintf (Text, ".segment\t\"%s\"\n%s:\n", Segment, Name);
+    N8_Print (&R, Text);
     xfree (R.I);
+}
+
+void N8_OutputRoutines (void)
+/* Behind the data of the file: the assembler must know by then what is in the zero page */
+{
+    int C;
+    if (Text) {
+        rewind (Text);
+        while ((C = getc (Text)) != EOF) {
+            WriteOutput ("%c", C);
+        }
+        fclose (Text);
+        Text = 0;
+    }
 }
 
 static int Replace (const char* Segment)

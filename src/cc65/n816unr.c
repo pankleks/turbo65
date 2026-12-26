@@ -83,25 +83,13 @@ static int OneWayIn (void)
 /* Only over its beginning, and only the branch at its end goes back; no loop in it */
 {
     int I, J;
-    for (I = 0; I < F->StCount; ++I) {
-        const Stmt* S = F->St[I];
-        if (S->Op == S_ASM && I >= First && I <= Last) {
-            return 0;
-        }
-        if (I == Last || (S->Op != S_JUMP && S->Op != S_BRANCH && S->Op != S_SWITCH)) {
-            continue;
-        }
-        if (I < First || I > Last) {
-            for (J = First; J < Last; ++J) {
-                if (F->St[J]->Op == S_LABEL && RefersTo (S, F->St[J]->L)) {
-                    return 0;
-                }
-            }
-        } else {
-            for (J = First; J < I; ++J) {
-                if (F->St[J]->Op == S_LABEL && RefersTo (S, F->St[J]->L)) {
-                    return 0;
-                }
+    if (N8_WaysIn (F, First, Last) != 1) {
+        return 0;
+    }
+    for (I = First; I < Last; ++I) {
+        for (J = First; J < I; ++J) {
+            if (F->St[J]->Op == S_LABEL && RefersTo (F->St[I], F->St[J]->L)) {
+                return 0;
             }
         }
     }

@@ -288,6 +288,7 @@ Node* N8_Simplify (Node* N);
 void  N8_Range (const Node* N, long* Min, long* Max);   /* of the value, seen as a signed number */
 int   N8_SameTree (const Node* A, const Node* B);
 int   N8_HasLoad (const Node* N, int VolatileOnly);
+int   N8_WaysIn (const Fn* F, int From, int To);
 int   N8_IsCPointer (const Fn* F, const Node* N);
 long  N8_StepOf (const Node* N);
 #define PULLED_MAX      4096            /* a number from an index that is taken to the address */

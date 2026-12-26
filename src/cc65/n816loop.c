@@ -215,6 +215,37 @@ static int EndsWay (const Stmt* S)
     return S->Op == S_JUMP || S->Op == S_RET || S->Op == S_SWITCH;
 }
 
+int N8_WaysIn (const Fn* Func, int From, int To)
+/* The ways into the statements From (a label) to To: 1: only over the beginning, 2: only one jump, 3: more, or it is not known. Whatever
+** changes a loop as a whole asks here: a loop of the C program may be entered anywhere (goto), and the loop around it may jump to its
+** beginning too.
+*/
+{
+    int I, J, Falls = From == 0 || !EndsWay (Func->St[From - 1]), Jumps = 0;
+    int* L;
+    unsigned char* In = xmalloc (0x10000 / 8);
+    memset (In, 0, 0x10000 / 8);
+    for (I = From; I <= To; ++I) {
+        if (Func->St[I]->Op == S_LABEL) {
+            In[(Func->St[I]->L & 0xFFFF) >> 3] |= 1 << (Func->St[I]->L & 7);
+        }
+    }
+    for (I = 0; I < Func->StCount; ++I) {
+        if (Func->St[I]->Op == S_ASM) {
+            Jumps += 2 * (I >= From && I <= To);
+        } else if (I < From || I > To) {
+            for (J = 0; (L = Goal (Func->St[I], J)) != 0; ++J) {
+                if (In[(*L & 0xFFFF) >> 3] & (1 << (*L & 7))) {
+                    ++Jumps;
+                    break;
+                }
+            }
+        }
+    }
+    xfree (In);
+    return Falls + Jumps > 1 ? 3 : Falls ? 1 : Jumps ? 2 : 3;
+}
+
 static Stmt* CopyTo (int To, int From)
 {
     Stmt* S = N8_NewStmt (S_ASSIGN);
@@ -411,7 +442,7 @@ static void SplitLoops (void)
             }
             for (J = First; J <= Last && !CallAt (F->St[J]); ++J) {
             }
-            if (J <= Last) {
+            if (J <= Last || N8_WaysIn (F, First, Last) == 3) {
                 break;
             }
             if (WantsSplit (R)) {
@@ -598,6 +629,21 @@ static void PostSteps (void)
     }
 }
 
+static int GoesOn (void)
+/* Does a statement but the last one lead to the beginning of the loop? */
+{
+    int I, J;
+    int* L;
+    for (I = First; I < Last; ++I) {
+        for (J = 0; (L = Goal (F->St[I], J)) != 0; ++J) {
+            if (LabelAt[*L & 0xFFFF] == First) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int InInnerLoop (int At)
 /* Is the statement in a loop inside of the loop? */
 {
@@ -652,7 +698,7 @@ static void CountDown (void)
                 Bad = 1;
             }
         }
-        if (Bad || Init == 0 || Step == 0) {
+        if (Bad || Init == 0 || Step == 0 || N8_WaysIn (F, First, Last) == 3 || GoesOn ()) {
             continue;
         }
         for (I = First; I <= Last && !Bad; ++I) {

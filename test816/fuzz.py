@@ -909,9 +909,9 @@ def run_cc(parts, d, cc, cpu, opts, tag, gen):
     if more and r == 0:
         m = volcheck(gen, open(d + '/want.vlog').read().splitlines(), open('%s/%s.vlog' % (d, tag)).read().splitlines(), lbl)
         if m: return m.encode()
-    return o + (b'too many cycles' if is_long(r, b'') else b'')
+    return o + (b'too many cycles' if is_long(r, o) else b'')
 
-def is_long(r, o): return r == 124 or r == 99 or b'too many cycles' in o
+def is_long(r, o): return r == 124 or r == 99 or b'too many cycles' in o or b'Maximum number of cycles' in o
 
 V816 = [['-O'], [], ['--fast'], ['--small'], ['-O', '--no-whole-program'], ['-O', '--zp-frame', '6'], ['--fast', '--zp-frame', '200']]
 T8 = [['--turbo', *o] for o in V816]                    # the same code generator for the 8-bit CPUs

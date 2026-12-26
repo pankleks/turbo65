@@ -2177,7 +2177,7 @@ static void AddSub (Node* N, Dest* D)
         if (Sub && Size - Top > 1) {
             Top = Size - 1;
         }
-        if (Top < Size && Top == First + 1 && !Sub && IsNum (LB[First], 1) && SamePlace (D, First, LA[First]) && CanRmw (D, First)) {
+        if (Top < Size && Top == First + 1 && !Sub && IsNum (LB[First], 1) && IsNum (LB[Top], 0) && SamePlace (D, First, LA[First]) && CanRmw (D, First)) {
             Rmw (I_INC, D, First);                              /* plus 1 */
             SkipCarry (I_BNE, I_INC, D, Top, Size);
             return;
@@ -2442,7 +2442,7 @@ static void ShiftVar (Node* N, Dest* D)
 /* by as many bits as a variable says */
 {
     int From = N->Op == N_SHL ? D->Size : N->Size;
-    int L = N8_NewLabel (), E = N8_NewLabel (), K, R;
+    int L = N8_NewLabel (), E = N8_NewLabel (), K, R, Ok;
     Node* C = Lane (N->B, 0);
     Node* T;
     Dest G;
@@ -2452,7 +2452,11 @@ static void ShiftVar (Node* N, Dest* D)
     if (!CanLoad (C, REG_X) && !CanLoad (C, REG_Y)) {
         C = ByteTemp (C);
     }
-    if (Anywhere (D, From) && !Clobbers (D, 0, C, 0) && !Clobbers (D, 1, C, 1) && (From < 4 || (!Clobbers (D, 2, C, 0) && !Clobbers (D, 3, C, 0)))) {
+    Ok = Anywhere (D, From);
+    for (K = 0; K < From; ++K) {
+        Ok = Ok && !Clobbers (D, K, C, -2);             /* (the count is read behind all of them) */
+    }
+    if (Ok) {
         T = 0;
         G = *D;
     } else {

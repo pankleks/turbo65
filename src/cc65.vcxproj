@@ -220,6 +220,7 @@
     <ClCompile Include="cc65\loop.c" />
     <ClCompile Include="cc65\macrotab.c" />
     <ClCompile Include="cc65\main.c" />
+    <ClCompile Include="cc65\n816div.c" />
     <ClCompile Include="cc65\n816inl.c" />
     <ClCompile Include="cc65\n816lir.c" />
     <ClCompile Include="cc65\n816loc.c" />

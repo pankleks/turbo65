@@ -982,6 +982,12 @@ static Node* Simp (Node* N)
                     return Simp (N8_Node (N_MUL, Size, A->A, N8_Const ((int64_t)((uint64_t) B->V << A->B->V), Size)));
                 }
             }
+            if (Size == 4) {                    /* the product has only 16 bits? */
+                N8_Range (N, &Min, &Max);
+                if (Min >= MIN16 && Max <= (Min >= 0 ? 65535 : MAX16)) {
+                    return N8_Ext (Simp (N8_Node (N_MUL, 2, Simp (N8_Lo (A, 2)), Simp (N8_Lo (B, 2)))), 4, Min >= 0);
+                }
+            }
             break;
 
         case N_SHL:
@@ -1039,6 +1045,14 @@ static Node* Simp (Node* N)
         case N_MOD:
             if (Size > 1 && NonNeg (A) && NonNeg (B)) {
                 return Simp (N8_Node (N->Op == N_DIV ? N_UDIV : N_UMOD, Size, A, B));
+            }
+            if (Size == 4) {                    /* 16 bits are enough? (not for -32768 / -1) */
+                int64_t C, D;
+                N8_Range (A, &Min, &Max);
+                N8_Range (B, &C, &D);
+                if (Min > MIN16 && Max <= MAX16 && C >= MIN16 && D <= MAX16) {
+                    return N8_Ext (Simp (N8_Node (N->Op, 2, Simp (N8_Lo (A, 2)), Simp (N8_Lo (B, 2)))), 4, 0);
+                }
             }
             if (Size > 1 && B->Op == N_CONST) {
                 int64_t V = Signed (B->V, Size);
@@ -2904,7 +2918,10 @@ static int Demand (const Node* N, int Low)
             return Found;
         case N_CONST: case N_ADDR:
             return 0;
-        case N_LO: case N_EXT: case N_ADD: case N_SUB: case N_OR: case N_XOR: case N_MUL: case N_NEG: case N_COM:
+        case N_MUL:
+            LowB = LowA = LowA && !N->Short;            /* (the short routine needs clean high bytes) */
+            break;
+        case N_LO: case N_EXT: case N_ADD: case N_SUB: case N_OR: case N_XOR: case N_NEG: case N_COM:
             LowB = LowA;
             break;
         case N_AND:
@@ -3127,6 +3144,7 @@ void N8_Optimize (Fn* Func)
     CleanJumps ();
     N8_Loops (F);
     JoinStores ();
+    N8_Divisions (F);
     LowVars ();
     VolatileReads ();
 }

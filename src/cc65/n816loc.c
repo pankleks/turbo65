@@ -79,17 +79,40 @@ int N8_DivShift (const Node* N)
     return K > 0 && K < (N->Size == 4 ? 16 : 15) ? K : 0;
 }
 
-int N8_IsRoutine (const Node* N)
-/* Is the operation done by a routine that uses the scratch bytes? */
+int N8_ModBits (const Fn* Func, const Node* N)
+/* The remainder of a signed division by a power of two without a routine: the number of bits, else 0 */
+{
+    int K;
+    if (N->Op != N_MOD || N->Size != 2 || N->B->Op != N_CONST || IS_SMALL (Func)) {
+        return 0;
+    }
+    K = N8_Power2 (N->B->V);
+    return K > 0 && K < 15 ? K : 0;
+}
+
+int N8_MulSize (uint64_t C)
+/* The bytes of the shifts and additions for a multiplication of a word */
 {
     signed char D[33];
+    int Top = 15, N = N8_MulDigits (C, 2, D);
+    while (Top > 0 && D[Top] == 0) {
+        --Top;
+    }
+    return Top + 3 * N;
+}
+
+int N8_IsRoutine (const Fn* Func, const Node* N)
+/* Is the operation done by a routine that uses the scratch bytes? */
+{
     switch (N->Op) {
         case N_DIV:
             return N8_DivShift (N) == 0;
-        case N_UDIV: case N_MOD: case N_UMOD:
+        case N_MOD:
+            return N8_ModBits (Func, N) == 0;
+        case N_UDIV: case N_UMOD:
             return 1;
         case N_MUL:
-            return N->Size == 4 || N->B->Op != N_CONST || N8_MulDigits (N->B->V, 2, D) > (IS_SMALL (F) ? 3 : 4);
+            return N->Size == 4 || N->B->Op != N_CONST || (!IS_FAST (Func) && N8_MulSize (N->B->V) > (IS_SMALL (Func) ? 16 : 27));
         case N_SHL: case N_SHR: case N_ASR:
             return N->Size == 4 && N->B->Op != N_CONST;
         default:
@@ -113,7 +136,7 @@ static int Temps (const Node* N)
         return (A > B ? A : B) + 2;
     }
     if (N->B->Op == N_CONST || N->B->Op == N_ADDR || N->B->Op == N_VREG) {
-        return A > 0 ? A : (N->Op == N_MUL);
+        return A > 0 ? A : (N->Op == N_MUL || N->Op == N_MOD);
     }
     return B > A + 1 ? B : A + 1;
 }
@@ -148,7 +171,7 @@ static Node* Lower (int* At, Node* N, int Root)
     }
     N->A = Lower (At, N->A, 0);
     N->B = Lower (At, N->B, 0);
-    if (!Root && (N8_IsRoutine (N) || (Limit == 0 && !IsLeaf (N)) || (Limit < 3 && N->Op == N_LOAD && N->Vol))) {
+    if (!Root && (N8_IsRoutine (F, N) || (Limit == 0 && !IsLeaf (N)) || (Limit < 3 && N->Op == N_LOAD && N->Vol))) {
         return Before (At, N);          /* (with limit 0 every operation gets a statement of its own) */
     }
     if (Limit < 3 && (N->Size == 4 || N->A->Size == 4)) {
@@ -310,7 +333,7 @@ static void Analyze (void)
                 if (F->Rec != REC_NO && N8_ProgReenters (F, S)) {
                     Cross |= CROSS_REENTER;
                 }
-            } else if (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (S->A)) {
+            } else if (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A)) {
                 Cross = CROSS_CALL;
             }
             if (Cross) {

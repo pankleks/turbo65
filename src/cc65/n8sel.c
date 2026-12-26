@@ -445,7 +445,7 @@ static void ToLabel (int L)
 typedef struct {
     iam_t           Mode;
     const char*     Sym;
-    long            V;
+    int64_t         V;
     int             L;                  /* AM_IMM: 1 = the low byte of the address, 2 = the high one */
     int             Zp, Vol;
     int             Need;               /* 1: an index in X or Y, 2: a pointer in the zero page with an index in Y */
@@ -623,6 +623,8 @@ static Node* StackPointer (void)
     S->Alone = S->Zp = 1;
     return Mk (N_LOAD, 2, AddrNode (S, 0), 0);
 }
+
+static int Remember;                    /* pointers in temporary bytes may be used again */
 
 static int MemoBits (int I)
 /* The bytes of the pointer, as in TempUsed */
@@ -905,7 +907,7 @@ static int CanLoad (const Node* T, int R)
     }
 }
 
-static Node* IndexByte (Node* T, long* Max)
+static Node* IndexByte (Node* T, int64_t* Max)
 /* The byte, if the value is never more than one */
 {
     int64_t Min;
@@ -1124,7 +1126,7 @@ static Node* PointerTo (Node* T)
     }
     if (P == 0) {
         P = WideTemp (T, 2);
-        if (!Failed && !N8_HasLoad (T, 1)) {
+        if (!Failed && Remember && !N8_HasLoad (T, 1)) {
             if (Now.MemoN == MEMOS) {
                 DropMemo (0);
             }
@@ -2818,6 +2820,11 @@ static void Wide (Node* N, Dest* D)
                 E.Size = N->Size;
                 WideTo (Mk (N_ADD, N->Size, X, Mk (N_AND, N->Size, Mk (N_ASR, N->Size, X, Num (8 * N->Size - 1, 2)),
                                                                  Num ((INT64_C (1) << B) - 1, N->Size))), &E);
+                if (!Anywhere (D, D->Size)) {           /* the shift would need further temporary bytes: these are free now */
+                    WideTo (Mk (N_ASR, N->Size, X, Num (B, 2)), &E);
+                    Wide (X, D);
+                    return;
+                }
                 Wide (Mk (N_ASR, N->Size, X, Num (B, 2)), D);
                 return;
             }
@@ -2855,7 +2862,7 @@ static nop_t Swapped (nop_t Op)
 
 typedef struct { iop_t True; int Always; } Cond;        /* the branch that is taken if it is true; Always: 1 yes, 2 no */
 
-static int InBytes (Node* A, long* Min, long* Max)
+static int InBytes (Node* A, int64_t* Min, int64_t* Max)
 /* How many bytes does the value need as an unsigned number? */
 {
     N8_Range (A, Min, Max);
@@ -4179,7 +4186,7 @@ static void CheckVolatile (const Stmt* S, int From)
     }
 }
 
-int N8_Select8 (Fn* Func)
+static int Select (Fn* Func)
 {
     int I, J, K;
     F = Func;
@@ -4299,4 +4306,19 @@ int N8_Select8 (Fn* Func)
         fprintf (stderr, "statement %d: failed in line %d\n", I - 1, Failed);
     }
     return !Failed;
+}
+
+int N8_Select8 (Fn* Func)
+/* 0: too few places for temporary values */
+{
+    int Regs = Func->VCount;
+    unsigned Label = Func->Seg->NextLabel;
+    for (Remember = 1; !Select (Func); --Remember) {    /* (remembered pointers can be in the way of a value of four bytes) */
+        if (!Remember) {
+            return 0;
+        }
+        Func->VCount = Regs;
+        Func->Seg->NextLabel = Label;
+    }
+    return 1;
 }

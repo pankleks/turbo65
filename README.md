@@ -18,6 +18,7 @@ Turbo65 is based on [cc65](https://github.com/cc65/cc65). Many thanks to its aut
 | LLVM-MOS `-O3` | 2.6x | +63 % | +23 % | 26 of 26 |
 | LLVM-MOS `-Oz` | 2.3x | -7 % | -26 % | 26 of 26 |
 | vbcc `-O2` | 1.9x | -12 % | -24 % | 24 of 26 |
+| vbcc `-O3 -size` | 1.9x | -15 % | -25 % | 24 of 26 |
 | tcc816 | 1.4x | +43 % | not comparable | 23 of 26 |
 | cc65 V2.19 | 1.0x | 0 | 0 | 26 of 26 |
 
@@ -101,7 +102,7 @@ The pointer is in X, the counter in Y. cc65 keeps all three variables on its sof
 
 - cc65's own test suite, compiled for the 65816. 12 of its 402 programs use things that are not supported there.
 - 47,500 random programs since the last change of the code generator, their results compared with those of gcc. 660 of them ran too long and were skipped, the other 46,840 gave the right result.
-- 400 of the random programs with a compiler built with gcc's address and undefined-behaviour checks: no memory error. It reported two calculations with constants that overflow a signed number inside the compiler, one of them in cc65's own code. Their results are right with gcc and clang.
+- 400 of the random programs with a compiler built with gcc's address and undefined-behaviour checks: no memory error and no wrong result. The few constants that were shifted or multiplied beyond a signed number are repaired. (The check for null pointers given to `memcpy` with a length of 0 was off.)
 - Twelve complete programs (eleven games and a demo), compiled with it and run in an emulator. They are not part of this repository.
 
 `make test816` runs cc65's tests, 300 random programs and a small program for each error that was found so far.

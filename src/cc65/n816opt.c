@@ -2565,7 +2565,7 @@ static int Linear (const Node* N, int V, int64_t* By)
             if (N->Size != 2 || N->B->Op != N_CONST || !Linear (N->A, V, &A)) {
                 return 0;
             }
-            *By = N->Op == N_SHL ? (int64_t) ((uint64_t) A << N->B->V) : A * N->B->V;
+            *By = N->Op == N_SHL ? A * (INT64_C (1) << N->B->V) : A * N->B->V;
             return 1;
         default:
             *By = 0;

@@ -36,6 +36,7 @@
 #include <string.h>
 
 /* common */
+#include "objdefs.h"
 #include "optdefs.h"
 #include "xmalloc.h"
 
@@ -57,6 +58,9 @@
 static Option*          OptRoot = 0;
 static Option*          OptLast = 0;
 static unsigned         OptCount = 0;
+
+/* What the file does, OBJ_FLAGS_xxx */
+unsigned                ProgInfoFlags = 0;
 
 
 
@@ -104,9 +108,44 @@ void OptStr (unsigned char Type, const StrBuf* Text)
 
 
 
+static void ProgramInfo (const StrBuf* Comment)
+/* .fopt comment, "program-info: words" tells the 65816 code generator of cc65
+** what the code in this file does (see ld65 --program-info-out):
+**
+**   plain          It calls only functions that it names, not in an interrupt
+**   pointers       It also calls functions through pointers, or changes the stack
+**   interrupt      A part of it runs in an interrupt
+**
+** Without that, a file may do everything.
+*/
+{
+    static const char Key[] = "program-info:";
+    char* Text = xmalloc (SB_GetLen (Comment) + 1);
+    char* Word;
+
+    memcpy (Text, SB_GetConstBuf (Comment), SB_GetLen (Comment));
+    Text[SB_GetLen (Comment)] = '\0';
+    if (strncmp (Text, Key, sizeof (Key) - 1) == 0) {
+        for (Word = strtok (Text + sizeof (Key) - 1, " ,"); Word; Word = strtok (0, " ,")) {
+            ProgInfoFlags |= OBJ_FLAGS_PROGINFO;
+            if (strcmp (Word, "pointers") == 0) {
+                ProgInfoFlags |= OBJ_FLAGS_POINTERS;
+            } else if (strcmp (Word, "interrupt") == 0) {
+                ProgInfoFlags |= OBJ_FLAGS_INTERRUPT;
+            } else if (strcmp (Word, "plain") != 0) {
+                Error ("Unknown word '%s' behind '%s'", Word, Key);
+            }
+        }
+    }
+    xfree (Text);
+}
+
+
+
 void OptComment (const StrBuf* Comment)
 /* Add a comment */
 {
+    ProgramInfo (Comment);
     NewOption (OPT_COMMENT, GetStrBufId (Comment));
 }
 

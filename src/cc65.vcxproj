@@ -132,6 +132,7 @@
     <ClInclude Include="cc65\input.h" />
     <ClInclude Include="cc65\lineinfo.h" />
     <ClInclude Include="cc65\litpool.h" />
+    <ClInclude Include="cc65\n816.h" />
     <ClInclude Include="cc65\loadexpr.h" />
     <ClInclude Include="cc65\locals.h" />
     <ClInclude Include="cc65\loop.h" />
@@ -219,6 +220,16 @@
     <ClCompile Include="cc65\loop.c" />
     <ClCompile Include="cc65\macrotab.c" />
     <ClCompile Include="cc65\main.c" />
+    <ClCompile Include="cc65\n816inl.c" />
+    <ClCompile Include="cc65\n816lir.c" />
+    <ClCompile Include="cc65\n816loc.c" />
+    <ClCompile Include="cc65\n816loop.c" />
+    <ClCompile Include="cc65\n816opt.c" />
+    <ClCompile Include="cc65\n816out.c" />
+    <ClCompile Include="cc65\n816prog.c" />
+    <ClCompile Include="cc65\n816rec.c" />
+    <ClCompile Include="cc65\n816sel.c" />
+    <ClCompile Include="cc65\n816unr.c" />
     <ClCompile Include="cc65\opcodes.c" />
     <ClCompile Include="cc65\output.c" />
     <ClCompile Include="cc65\ppexpr.c" />

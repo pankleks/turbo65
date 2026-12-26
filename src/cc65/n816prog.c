@@ -1,3 +1,34 @@
+/*****************************************************************************/
+/*                                                                           */
+/*                                 n816prog.c                                */
+/*                                                                           */
+/*                  65816 code generator: the whole program                  */
+/*                                                                           */
+/*                                                                           */
+/*                                                                           */
+/* (C) 2026, Krzysztof Heim                                                  */
+/*                                                                           */
+/* This software is provided 'as-is', without any expressed or implied       */
+/* warranty.  In no event will the authors be held liable for any damages    */
+/* arising from the use of this software.                                    */
+/*                                                                           */
+/* Permission is granted to anyone to use this software for any purpose,     */
+/* including commercial applications, and to alter it and redistribute it    */
+/* freely, subject to the following restrictions:                            */
+/*                                                                           */
+/* 1. The origin of this software must not be misrepresented; you must not   */
+/*    claim that you wrote the original software. If you use this software   */
+/*    in a product, an acknowledgment in the product documentation would be  */
+/*    appreciated but is not required.                                       */
+/* 2. Altered source versions must be plainly marked as such, and must not   */
+/*    be misrepresented as being the original software.                      */
+/* 3. This notice may not be removed or altered from any source              */
+/*    distribution.                                                          */
+/*                                                                           */
+/*****************************************************************************/
+
+
+
 /* n816prog.c - 65816 code generator, part 6: the functions of the file, and what is known of the whole program. See n816.h
 **
 ** cc65 --program-info-out writes for every C file what its functions do. All of it together, and what is to be known of the assembly
@@ -1312,7 +1343,7 @@ static const char* Marker (const char* File)
 }
 
 void N8_ProgFrames (void)
-/* The two areas are defined in main's file.
+/* The two areas are defined in main's file, or in the first C file if main isn't in C.
 **
 ** All C files must be compiled with the same information about the same files, for the same areas, otherwise they do not agree about
 ** where the variables and arguments are. So the linker checks it: each file defines a symbol with a number made from all of that, and
@@ -1321,10 +1352,19 @@ void N8_ProgFrames (void)
 {
     PFn* M;
     int I, J;
+    if (!N8) {
+        return;
+    }
+    AddTextLine ("\t.forceimport\t__N8NATIVE__");         /* (something must switch to the native mode) */
     if (N8_ProgIn == 0) {
         return;
     }
     M = Known ("main");
+    for (I = 0; M == 0 && I < PCount; ++I) {
+        if (P[I].Name) {
+            M = &P[I];
+        }
+    }
     AddTextLine ("\t.export\t\t%s: absolute = 1", Marker (N8_FileName));
     if (M && strcmp (M->File, N8_FileName) != 0) {
         AddTextLine ("\t.forceimport\t%s", Marker (M->File));

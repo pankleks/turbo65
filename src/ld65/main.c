@@ -65,6 +65,7 @@
 #include "library.h"
 #include "mapfile.h"
 #include "objfile.h"
+#include "proginfo.h"
 #include "scanner.h"
 #include "segments.h"
 #include "spool.h"
@@ -176,12 +177,15 @@ static void Usage (void)
             "  --no-utf8\t\t\tDisable use of UTF-8 in diagnostics\n"
             "  --obj file\t\t\tLink this object file\n"
             "  --obj-path path\t\tSpecify an object file search path\n"
+            "  --program-info-lib name\tA library of cc65, for --program-info-out\n"
+            "  --program-info-out name\tDon't link, tell cc65 about the modules (65816)\n"
             "  --start-addr addr\t\tSet the default start address\n"
             "  --start-group\t\t\tStart a library group\n"
             "  --target sys\t\t\tSet the target system\n"
             "  --version\t\t\tPrint the linker version\n"
             "  --warn-align-waste\t\tPrint bytes \"wasted\" for alignment\n"
-            "  --warnings-as-errors\t\tTreat warnings as errors\n",
+            "  --warnings-as-errors\t\tTreat warnings as errors\n"
+            "  --zp-overflow-out name\tIf the zero page is full: write how many bytes too many\n",
             ProgName);
 }
 
@@ -610,6 +614,30 @@ static void OptVersion (const char* Opt attribute ((unused)),
 
 
 
+static void OptProgInfoLib (const char* Opt attribute ((unused)), const char* Arg)
+/* Name of a library that is described in library.info */
+{
+    CollAppend (&ProgInfoLibs, (void*) Arg);
+}
+
+
+
+static void OptProgInfoOut (const char* Opt attribute ((unused)), const char* Arg)
+/* Write what the modules contain instead of linking them */
+{
+    ProgInfoName = Arg;
+}
+
+
+
+static void OptZPOverflowOut (const char* Opt attribute ((unused)), const char* Arg)
+/* Name of a file for the count of bytes that the zero page has too few */
+{
+    ZPOverflowName = Arg;
+}
+
+
+
 static void OptWarnAlignWaste (const char* Opt attribute ((unused)),
                                const char* Arg attribute ((unused)))
 /* Warn about bytes "wasted" for alignment */
@@ -698,12 +726,15 @@ static void ParseCommandLine (void)
         { "--no-utf8",                   0,      OptNoUtf8               },
         { "--obj",                       1,      OptObj                  },
         { "--obj-path",                  1,      OptObjPath              },
+        { "--program-info-lib",          1,      OptProgInfoLib          },
+        { "--program-info-out",          1,      OptProgInfoOut          },
         { "--start-addr",                1,      OptStartAddr            },
         { "--start-group",               0,      CmdlOptStartGroup       },
         { "--target",                    1,      CmdlOptTarget           },
         { "--version",                   0,      OptVersion              },
         { "--warn-align-waste",          0,      OptWarnAlignWaste       },
         { "--warnings-as-errors",        0,      OptWarningsAsErrors     },
+        { "--zp-overflow-out",           1,      OptZPOverflowOut        },
     };
 
     unsigned I;
@@ -869,6 +900,12 @@ int main (int argc, char* argv [])
 
     /* Parse the command line */
     ParseCommandLine ();
+
+    /* If only the contents of the modules are wanted, we're done */
+    if (ProgInfoName) {
+        ProgInfoWrite ();
+        return EXIT_SUCCESS;
+    }
 
     /* Check if we had any object files */
     if (ObjFiles == 0) {

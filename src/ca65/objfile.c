@@ -46,6 +46,7 @@
 #include "global.h"
 #include "error.h"
 #include "objfile.h"
+#include "options.h"
 
 
 
@@ -191,6 +192,9 @@ void ObjClose (void)
     if (DbgSyms) {
         Header.Flags |= OBJ_FLAGS_DBGINFO;
     }
+
+    /* What the file says about itself with .fopt comment, "program-info: .." */
+    Header.Flags |= ProgInfoFlags;
 
     /* Write the updated header */
     ObjWriteHeader ();

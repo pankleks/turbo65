@@ -46,9 +46,11 @@
 #include "exports.h"
 #include "fileinfo.h"
 #include "fileio.h"
+#include "global.h"
 #include "lineinfo.h"
 #include "objdata.h"
 #include "objfile.h"
+#include "proginfo.h"
 #include "scopes.h"
 #include "segments.h"
 #include "spool.h"
@@ -360,6 +362,12 @@ void ObjAdd (FILE* Obj, const char* Name)
 
     /* Done, close the file (we read it only, so no error check) */
     fclose (Obj);
+
+    /* Only the contents of the module are wanted: it is not linked */
+    if (ProgInfoName) {
+        ProgInfoModule (O);
+        return;
+    }
 
     /* Insert the imports and exports to the global lists */
     InsertObjGlobals (O);

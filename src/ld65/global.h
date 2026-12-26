@@ -38,6 +38,11 @@
 
 
 
+/* common */
+#include "coll.h"
+
+
+
 /*****************************************************************************/
 /*                                   Data                                    */
 /*****************************************************************************/
@@ -61,6 +66,9 @@ extern unsigned char    WarningsAsErrors;  /* Error if any warnings */
 extern const char*      MapFileName;       /* Name of the map file */
 extern const char*      LabelFileName;     /* Name of the label file */
 extern const char*      DbgFileName;       /* Name of the debug file */
+extern const char*      ProgInfoName;      /* Write what the modules contain, don't link */
+extern Collection      ProgInfoLibs;      /* Names of cc65's libraries */
+extern const char*      ZPOverflowName;    /* File for the overflow of the zero page */
 
 
 

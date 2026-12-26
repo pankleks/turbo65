@@ -61,3 +61,6 @@ unsigned char WarningsAsErrors  = 0;        /* Error if any warnings */
 const char* MapFileName         = 0;        /* Name of the map file */
 const char* LabelFileName       = 0;        /* Name of the label file */
 const char* DbgFileName         = 0;        /* Name of the debug file */
+const char* ProgInfoName        = 0;        /* Write what the modules contain, don't link */
+Collection ProgInfoLibs = STATIC_COLLECTION_INITIALIZER; /* Names of cc65's libraries */
+const char* ZPOverflowName      = 0;        /* File for the overflow of the zero page */

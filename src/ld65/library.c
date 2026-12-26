@@ -49,9 +49,11 @@
 #include "error.h"
 #include "exports.h"
 #include "fileio.h"
+#include "global.h"
 #include "library.h"
 #include "objdata.h"
 #include "objfile.h"
+#include "proginfo.h"
 #include "spool.h"
 
 
@@ -459,6 +461,16 @@ void LibAdd (FILE* F, const char* Name)
     /* Add the library to the list of open libraries */
     LibOpen (F, Name);
 
+    /* Only the contents of the modules are wanted: no module is linked */
+    if (ProgInfoName) {
+        unsigned I;
+        Library* L = CollLast (&OpenLibs);
+        for (I = 0; I < CollCount (&L->Modules); ++I) {
+            ProgInfoModule (CollConstAt (&L->Modules, I));
+        }
+        return;
+    }
+
     /* If there is no library group open, just resolve all open symbols and
     ** close the library. Otherwise we will do nothing because resolving will
     ** be done when the group is closed.
@@ -499,7 +511,9 @@ void LibEndGroup (void)
     }
 
     /* Resolve symbols, end the group */
-    LibResolve ();
+    if (ProgInfoName == 0) {
+        LibResolve ();
+    }
     Grouping = 0;
 }
 

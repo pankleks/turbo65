@@ -68,6 +68,7 @@ unsigned RecentLineNo     = 0;
 unsigned RecentErrorCount = 0;
 
 /* Warning and error options */
+int NoWarnings              = 0;            /* Don't show warnings and notes */
 IntStack WarnEnable         = INTSTACK(1);  /* Enable warnings */
 IntStack WarningsAreErrors  = INTSTACK(0);  /* Treat warnings as errors */
                                             /* Warn about: */
@@ -336,7 +337,11 @@ void PPError_ (const char* file, int line, const char* Format, ...)
 static void IntWarning (errcat_t EC, LineInfo* LI, const char* Msg, va_list ap)
 /* Print a warning message - internal function */
 {
-    if (IS_Get (&WarningsAreErrors)) {
+    if (NoWarnings) {
+
+        /* Nothing to do */
+
+    } else if (IS_Get (&WarningsAreErrors)) {
 
         /* Treat the warning as an error */
         IntError (EC, LI, Msg, ap);
@@ -506,6 +511,9 @@ void ListWarnings (FILE* F)
 static void IntNote (const LineInfo* LI, const char* Msg, va_list ap)
 /* Print a note message - internal function */
 {
+    if (NoWarnings) {
+        return;
+    }
     fprintf (stderr, "%s:%u: Note: ", GetPresumedFileName (LI), GetPresumedLineNum (LI));
     vfprintf (stderr, Msg, ap);
     fprintf (stderr, "\n");

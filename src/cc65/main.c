@@ -132,6 +132,7 @@ static void Usage (void)
             "  --list-warnings\t\tList available warning types for -W\n"
             "  --local-strings\t\tEmit string literals immediately\n"
             "  --memory-model model\t\tSet the memory model\n"
+            "  --no-warnings\t\t\tSuppress all warnings and notes\n"
             "  --program-info file\t\tWhat the whole program does (65816)\n"
             "  --program-info-out file\tWrite what this file does (65816)\n"
             "  --register-space b\t\tSet space available for register variables\n"
@@ -582,6 +583,14 @@ static void OptCodeSize (const char* Opt, const char* Arg)
 
 
 
+static void OptNoWarnings (const char* Opt attribute ((unused)), const char* Arg attribute ((unused)))
+/* --no-warnings: the file was compiled before, they are known */
+{
+    NoWarnings = 1;
+}
+
+
+
 static void OptProgInfo (const char* Opt attribute ((unused)), const char* Arg)
 /* --program-info file: what the whole program does (65816 only). Several files are read one after the other */
 {
@@ -592,8 +601,11 @@ static void OptProgInfo (const char* Opt attribute ((unused)), const char* Arg)
 
 
 static void OptProgInfoOut (const char* Opt attribute ((unused)), const char* Arg)
-/* --program-info-out file: write what this file does (65816 only) */
+/* --program-info-out file: write what this file does (65816 only). It will be
+** compiled again, and the warnings will be shown then.
+*/
 {
+    NoWarnings = 1;
     N8_ProgOut = Arg;
 }
 
@@ -1069,6 +1081,7 @@ int main (int argc, char* argv[])
         { "--list-warnings",        0,      OptListWarnings         },
         { "--local-strings",        0,      OptLocalStrings         },
         { "--memory-model",         1,      OptMemoryModel          },
+        { "--no-warnings",          0,      OptNoWarnings           },
         { "--program-info",         1,      OptProgInfo             },
         { "--program-info-out",     1,      OptProgInfoOut          },
         { "--register-space",       1,      OptRegisterSpace        },

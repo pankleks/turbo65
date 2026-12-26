@@ -110,6 +110,7 @@
     <ClInclude Include="ld65\o65.h" />
     <ClInclude Include="ld65\objdata.h" />
     <ClInclude Include="ld65\objfile.h" />
+    <ClInclude Include="ld65\proginfo.h" />
     <ClInclude Include="ld65\scanner.h" />
     <ClInclude Include="ld65\scopes.h" />
     <ClInclude Include="ld65\segments.h" />
@@ -144,6 +145,7 @@
     <ClCompile Include="ld65\o65.c" />
     <ClCompile Include="ld65\objdata.c" />
     <ClCompile Include="ld65\objfile.c" />
+    <ClCompile Include="ld65\proginfo.c" />
     <ClCompile Include="ld65\scanner.c" />
     <ClCompile Include="ld65\scopes.c" />
     <ClCompile Include="ld65\segments.c" />

@@ -71,6 +71,7 @@ extern unsigned ErrorCount;             /* Errors occurred in parser and later t
 extern unsigned WarningCount;           /* Warnings occurred in parser and later translation phases */
 
 /* Warning and error options */
+extern int NoWarnings;                 /* Don't show warnings and notes */
 extern IntStack WarnEnable;             /* Enable warnings */
 extern IntStack WarningsAreErrors;      /* Treat warnings as errors */
                                         /* Warn about: */

@@ -54,6 +54,9 @@
 /* Flag bits */
 #define OBJ_FLAGS_DBGINFO       0x0001  /* File has debug info */
 #define OBJ_HAS_DBGINFO(x)      (((x) & OBJ_FLAGS_DBGINFO) != 0)
+#define OBJ_FLAGS_PROGINFO      0x0002  /* .fopt comment, "program-info: .." */
+#define OBJ_FLAGS_POINTERS      0x0004  /* .. pointers: calls through pointers */
+#define OBJ_FLAGS_INTERRUPT     0x0008  /* .. interrupt: runs in an interrupt */
 
 
 

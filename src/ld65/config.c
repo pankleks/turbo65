@@ -1887,6 +1887,20 @@ static void CreateLoadDefines (SegDesc* S, unsigned long SegAddr)
 
 
 
+static void WriteZPOverflow (unsigned long Count)
+/* Write the count of bytes that don't fit into the zero page, and give up. This
+** is no error for cl65, so there is no message.
+*/
+{
+    FILE* F = fopen (ZPOverflowName, "w");
+    if (F == 0 || fprintf (F, "%lu\n", Count) < 0 || fclose (F) != 0) {
+        Error ("Cannot write to `%s': %s", ZPOverflowName, strerror (errno));
+    }
+    exit (EXIT_FAILURE);
+}
+
+
+
 unsigned CfgProcess (void)
 /* Process the config file, after reading in object files and libraries. This
 ** includes postprocessing of the config file data; but also assigning segments,
@@ -2125,6 +2139,10 @@ unsigned CfgProcess (void)
             if (FillLevel > M->Size && (M->Flags & MF_OVERFLOW) == 0) {
                 ++Overflows;
                 M->Flags |= MF_OVERFLOW;
+                if (ZPOverflowName && (S->Flags & SF_ZP) != 0) {
+                    /* cl65 will try it again with less */
+                    WriteZPOverflow (FillLevel - M->Size);
+                }
                 PWarning (
                     GetSourcePos (M->LI),
                     "Segment `%s' overflows memory area `%s' by %lu byte%s",

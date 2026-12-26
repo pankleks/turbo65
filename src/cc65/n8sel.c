@@ -1222,6 +1222,8 @@ static Node* ReadyAddr (Node* A, int Size)
     return Plus (P, M);
 }
 
+static Node* LowFirst (Node* A, int Size);
+
 static Node* Ready (Node* N)
 /* All addresses in the tree are ready for Decode () */
 {
@@ -1237,6 +1239,9 @@ static Node* Ready (Node* N)
         A = Ready (N->A);
     }
     B = Ready (N->B);
+    if (N->Op == N_LOAD && N->Vol && N->Size > 1) {
+        return LowFirst (A, N->Size);
+    }
     if (A == N->A && B == N->B) {
         return N;
     }
@@ -2091,6 +2096,32 @@ static void WideTo (Node* N, Dest* D)
     End (M, 0);
 }
 
+static void InOrder (Node* A, int Size, Dest* D)
+/* The bytes of a volatile object at that address (it is ready), the low one first */
+{
+    int K;
+    Node* L = Mk (N_LOAD, Size, A, 0);
+    L->Vol = 1;
+    for (K = 0; K < Size; ++K) {
+        Put (D, K, Lane (L, K));
+    }
+}
+
+static Node* LowFirst (Node* A, int Size)
+/* .. to temporary bytes */
+{
+    Node* T = Temp (Size);
+    Dest D = ToVar (T->R);
+    InOrder (A, Size, &D);
+    return T;
+}
+
+static int IsVolatile (const Node* N)
+/* Does it only read one, at a fixed place, of several bytes? */
+{
+    return N->Op == N_LOAD && N->Vol && N->Size > 1 && (N->A->Op == N_ADDR || N->A->Op == N_CONST) && !IsStackSym (N->A);
+}
+
 static Node* WideTemp (Node* N, int Size)
 /* The value to temporary bytes. (Its addresses need not be ready) */
 {
@@ -2407,6 +2438,11 @@ static void ShiftNum (Node* N, Dest* D)
         }
         if (R == 7 && Size - Q >= 2) {                  /* a byte further, and one bit back */
             int J;
+            for (J = Size - Q - 2; J >= 0 && IsSafe (Lane (A, J)); --J) {
+            }
+            if (J >= 0) {                               /* (it would change the carry) */
+                A = WideTemp (A, Size - Q);
+            }
             T = Temp (Size - Q);
             E = ToVar (T->R);
             EvalA (Lane (A, Size - Q - 1));
@@ -2998,6 +3034,12 @@ static void Equality (Node* A, Node* B, int Size, int Equal, int L)
         BranchTo (Equal ? I_BEQ : I_BNE, L);
         return;
     }
+    if (N > 1 && (N8_HasLoad (A, 1) || N8_HasLoad (B, 1))) {        /* (all of its bytes must be read) */
+        A = N8_HasLoad (A, 1) ? WideTemp (A, Size) : A;
+        B = N8_HasLoad (B, 1) ? WideTemp (B, Size) : B;
+        Equality (A, B, Size, Equal, L);
+        return;
+    }
     if (N > 1 && Equal) {
         Skip = N8_NewLabel ();
         W.Seen = 0;
@@ -3516,6 +3558,10 @@ static void Assign (int R, Node* N)
         Routine (&D, N);
         return;
     }
+    if (IsVolatile (N) && D.Size == N->Size && F->V[R].Loc >= 0) {
+        InOrder (N->A, N->Size, &D);
+        return;
+    }
     if (N->Size < F->V[R].Size) {
         Node* M = Mk (N_EXT, F->V[R].Size, N, 0);
         M->Uns = 1;
@@ -3527,6 +3573,12 @@ static void Assign (int R, Node* N)
 static void Store (Node* A, Node* B, int Size, int Vol)
 {
     Dest D;
+    if (IsVolatile (B) && B->Size == Size) {
+        A = ReadyAddr (A, Size);
+        D = ToMem (A, Size, Vol);
+        InOrder (B->A, Size, &D);
+        return;
+    }
     B = Ready (B);
     A = ReadyAddr (A, Size);
     D = ToMem (A, Size, Vol);
@@ -4104,8 +4156,10 @@ static void Entry (void)
     }
     memset (&D, 0, sizeof (D));
     if (LastSym) {
-        D = ToMem (AddrNode (LastSym, 0), F->LastSize, 0);
         Late = LastSym->OnStack && Frame;
+        if (!Late) {
+            D = ToMem (AddrNode (LastSym, 0), F->LastSize, 0);
+        }
     } else if (Last >= 0) {
         D = ToVar (Last);
         Late = Frame != 0 && (F->V[Last].OnStack || F->V[Last].Loc >= LOC_REG);
@@ -4146,7 +4200,10 @@ static void Entry (void)
         KillMem (AddrNode (N8_Sym ("c_sp"), 0), 2);
     }
     if (Late) {
-        for (K = 0; K < D.Size && K < F->LastSize; ++K) {
+        if (LastSym) {
+            D = ToMem (ReadyAddr (AddrNode (LastSym, 0), F->LastSize), F->LastSize, 0);
+        }
+        for (K = 0; K < D.Size && K < F->LastSize && !Failed; ++K) {
             Opnd O = StaticPlace (K < 2 ? LOC_SCRATCH + SCRATCH_SIZE - 2 + K : LOC_SCRATCH + K - 2);
             Index (I_LDA, &O);
             NewA ();
@@ -4155,6 +4212,8 @@ static void Entry (void)
         if (F->LastSize == 1 && D.Size > 1 && Last >= 0 && !LastSym) {
             Put (&D, 1, F->V[Last].Uns ? Num (0, 1) : Sign (RegLane (Last, 0)));
         }
+        TempUsed = CacheCount = 0;
+        Pin[REG_X] = Pin[REG_Y] = 0;
     }
     if (F->Slots) {
         for (I = 0; F->Rec == REC_CALLS && I < F->VCount; ++I) {
@@ -4166,7 +4225,7 @@ static void Entry (void)
         }
         for (S = F->Locals; F->Rec == REC_CALLS && S; S = S->Next) {
             if (S->Param && S->Taken && S->Off >= F->LastSize) {
-                SlotCopy (F->PLoc + N8_ParamSlot (F, S->Off), S->Size, ToMem (AddrNode (S, 0), S->Size, 0), S->Size, 1);
+                SlotCopy (F->PLoc + N8_ParamSlot (F, S->Off), S->Size, ToMem (ReadyAddr (AddrNode (S, 0), S->Size), S->Size, 0), S->Size, 1);
             }
         }
         return;

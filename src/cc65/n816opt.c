@@ -1989,6 +1989,11 @@ int N8_IsSetjmp (const char* Name)
     return Name && strcmp (Name, "___setjmp") == 0;
 }
 
+int N8_StIsSetjmp (const Stmt* S)
+{
+    return (S->Op == S_CALL && S->S && N8_IsSetjmp (S->S->Name)) || (S->Op == S_ASM && strstr (S->Text, "___setjmp"));
+}
+
 int N8_HasSetjmp (const Fn* F)
 /* Does it call setjmp? Such a function goes on behind that call once more, after any later call in it, and no way that the statements show
 ** leads there. So its variables all stay in memory as if their address were used, none shares its place with another one, nothing is
@@ -1998,7 +2003,7 @@ int N8_HasSetjmp (const Fn* F)
     int I;
     for (I = 0; I < F->StCount; ++I) {
         const Stmt* S = F->St[I];
-        if ((S->Op == S_CALL && S->S && N8_IsSetjmp (S->S->Name)) || (S->Op == S_ASM && strstr (S->Text, "___setjmp"))) {
+        if (N8_StIsSetjmp (S)) {
             return 1;
         }
     }

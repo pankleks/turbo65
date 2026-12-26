@@ -46,6 +46,14 @@ extern uint8_t Mem[0x10000];
 
 
 
+void Watch (unsigned Addr, unsigned Count);
+/* Print all accesses to these bytes from now on */
+
+int WatchOut (const char* Name);
+/* Write the accesses to this file, but not more than 200000 of them. Return
+** false if it can't be created.
+*/
+
 void MemWriteByte (uint16_t Addr, uint8_t Val);
 /* Write a byte to a memory location */
 

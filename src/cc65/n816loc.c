@@ -261,6 +261,7 @@ static void AddWeights (const Node* N, int64_t W)
 static void Analyze (void)
 {
     int B, I, J, R;
+    unsigned* Held;                     /* what is needed behind setjmp: all code may run between its two returns */
     for (I = 0; I < F->VCount; ++I) {
         F->V[I].Weight = 0;
         F->V[I].Cross = F->V[I].Entry = 0;
@@ -279,6 +280,8 @@ static void Analyze (void)
             CopyB[Copies++] = S->A->R;
         }
     }
+    Held = xmalloc (Words * 4);
+    memset (Held, F->SetJmp && !N8_Byte ? 0xFF : 0, Words * 4);
     xfree (Inter);
     Inter = xmalloc (F->VCount * Words * 4 + 4);
     memset (Inter, 0, F->VCount * Words * 4 + 4);
@@ -303,6 +306,11 @@ static void Analyze (void)
                 BIT_CLR (Live, S->R);
                 if (S->Op == S_ASSIGN && F->V[S->R].Size == 4) {
                     ApartFrom (S->R, S->A);
+                }
+            }
+            if (F->SetJmp && N8_StIsSetjmp (S)) {
+                for (J = 0; J < Words; ++J) {
+                    Held[J] |= Live[J];
                 }
             }
             if (S->Op == S_CALL || S->Op == S_ASM) {
@@ -342,12 +350,15 @@ static void Analyze (void)
         }
         xfree (Live);
     }
-    if (F->SetJmp) {                                    /* nothing shares a place, and all of them live over the calls */
-        memset (Inter, 0xFF, F->VCount * Words * 4 + 4);
-        for (R = 0; R < F->VCount; ++R) {
+    for (R = 0; R < F->VCount && F->SetJmp; ++R) {      /* nothing shares a place with it, and it lives over the calls */
+        if (BIT_GET (Held, R)) {
             F->V[R].Cross = F->Rec == REC_NO ? CROSS_CALL : CROSS_CALL | CROSS_REENTER;
+            for (I = 0; I < F->VCount; ++I) {
+                Together (R, I);
+            }
         }
     }
+    xfree (Held);
 }
 
 static int PlaceFrom (int R)

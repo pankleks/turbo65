@@ -33,6 +33,7 @@
 
 
 
+#include <stdio.h>
 #include <string.h>
 
 #include "memory.h"
@@ -48,6 +49,13 @@
 /* The memory */
 uint8_t Mem[0x10000];
 
+/* The bytes that Watch() was called for */
+static uint8_t Watched[0x10000];
+
+/* The file for the accesses, stderr if there is none, and their count there */
+static FILE* OutFile = 0;
+static unsigned OutCount = 0;
+
 
 
 /*****************************************************************************/
@@ -56,9 +64,46 @@ uint8_t Mem[0x10000];
 
 
 
+void Watch (unsigned Addr, unsigned Count)
+/* Print all accesses to these bytes from now on */
+{
+    while (Count-- > 0) {
+        Watched[Addr++ & 0xFFFF] = 1;
+    }
+}
+
+
+
+int WatchOut (const char* Name)
+/* Write the accesses to this file, but not more than 200000 of them. Return
+** false if it can't be created.
+*/
+{
+    OutFile = fopen (Name, "w");
+    return OutFile != 0;
+}
+
+
+
+static void Note (char Kind, unsigned Addr)
+/* Print an access to a watched byte */
+{
+    if (OutFile == 0) {
+        fprintf (stderr, "%c %04X 1\n", Kind, Addr);
+    } else if (OutCount < 200000) {
+        fprintf (OutFile, "%c %04X 1\n", Kind, Addr);
+        ++OutCount;
+    }
+}
+
+
+
 void MemWriteByte (uint16_t Addr, uint8_t Val)
 /* Write a byte to a memory location */
 {
+    if (Watched[Addr]) {
+        Note ('w', Addr);
+    }
     if ((PERIPHERALS_APERTURE_BASE_ADDRESS <= Addr) && (Addr <= PERIPHERALS_APERTURE_LAST_ADDRESS))
     {
         /* Defer the the memory-mapped peripherals handler for this write. */
@@ -83,6 +128,9 @@ void MemWriteWord (uint16_t Addr, uint16_t Val)
 uint8_t MemReadByte (uint16_t Addr)
 /* Read a byte from a memory location */
 {
+    if (Watched[Addr]) {
+        Note ('r', Addr);
+    }
     if ((PERIPHERALS_APERTURE_BASE_ADDRESS <= Addr) && (Addr <= PERIPHERALS_APERTURE_LAST_ADDRESS))
     {
         /* Defer the the memory-mapped peripherals handler for this read. */

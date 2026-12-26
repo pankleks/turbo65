@@ -72,6 +72,9 @@ unsigned long long MaxCycles = 0;
 /* countdown from MaxCycles */
 unsigned long long RemainCycles;
 
+/* An interrupt after each 1 to IRQRandom instructions, 0: none */
+static unsigned IRQRandom = 0;
+
 /* Header signature 'sim65' */
 static const unsigned char HeaderSignature[] = {
     0x73, 0x69, 0x6D, 0x36, 0x35
@@ -102,8 +105,11 @@ static void Usage (void)
             "  --cycles\t\tPrint amount of executed CPU cycles\n"
             "  --cpu <type>\t\tOverride CPU type (6502, 65C02, 6502X)\n"
             "  --trace\t\tEnable CPU trace\n"
+            "  --irq-random <num>\tAn interrupt after each 1 to num instructions\n"
             "  --verbose\t\tIncrease verbosity\n"
-            "  --version\t\tPrint the simulator version number\n",
+            "  --version\t\tPrint the simulator version number\n"
+            "  --watch addr[,num]\tPrint each access to these num bytes\n"
+            "  --watch-out name\tWrite the accesses to a file, up to 200000\n",
             ProgName);
 }
 
@@ -144,6 +150,44 @@ static void OptTrace (const char* Opt attribute ((unused)),
 /* Enable trace mode */
 {
     TraceMode = TRACE_ENABLE_FULL; /* Enable full trace mode. */
+}
+
+
+
+static void OptIRQRandom (const char* Opt, const char* Arg)
+/* Make interrupts */
+{
+    IRQRandom = (unsigned) strtoul (Arg, NULL, 0);
+    if (IRQRandom == 0) {
+        AbEnd ("Invalid argument for %s: '%s'", Opt, Arg);
+    }
+}
+
+
+
+static void OptWatch (const char* Opt, const char* Arg)
+/* Print the accesses to some bytes */
+{
+    char* End;
+    unsigned Addr = (unsigned) strtoul (Arg, &End, 0);
+    unsigned Count = 1;
+    if (*End == ',') {
+        Count = (unsigned) strtoul (End + 1, &End, 0);
+    }
+    if (*End != '\0' || End == Arg) {
+        AbEnd ("Invalid argument for %s: '%s'", Opt, Arg);
+    }
+    Watch (Addr, Count);
+}
+
+
+
+static void OptWatchOut (const char* Opt attribute ((unused)), const char* Arg)
+/* Where to print the accesses */
+{
+    if (!WatchOut (Arg)) {
+        AbEnd ("Cannot create '%s': %s", Arg, strerror (errno));
+    }
 }
 
 
@@ -256,7 +300,7 @@ static unsigned char ReadProgramFile (void)
         if (Addr >= PARAVIRT_BASE) {
             Error ("'%s': To large to fit into $%04X-$%04X", ProgramFile, Addr, PARAVIRT_BASE);
         }
-        MemWriteByte (Addr++, (unsigned char) Val);
+        Mem[Addr++] = (uint8_t) Val;
     }
 
     /* Check for errors */
@@ -284,14 +328,19 @@ int main (int argc, char* argv[])
         { "--help",             0,      OptHelp      },
         { "--cycles",           0,      OptCycles    },
         { "--cpu",              1,      OptCPU       },
+        { "--irq-random",       1,      OptIRQRandom },
         { "--trace",            0,      OptTrace     },
         { "--verbose",          0,      OptVerbose   },
         { "--version",          0,      OptVersion   },
+        { "--watch",            1,      OptWatch     },
+        { "--watch-out",        1,      OptWatchOut  },
     };
 
     unsigned I;
     unsigned char SPAddr;
     unsigned int Cycles;
+    unsigned NextIRQ = 1;               /* Instructions to the next interrupt */
+    unsigned long Random = 1;
 
     /* Set reasonable defaults. */
     CPU = CPU_6502;
@@ -378,6 +427,21 @@ int main (int argc, char* argv[])
 
     RemainCycles = MaxCycles;
     while (1) {
+        if (IRQRandom != 0) {
+            if ((Regs.SR & 0x04) != 0) {
+                /* Not while an interrupt is served, and leave time for the
+                ** program after it
+                */
+                NextIRQ += 2;
+            }
+            if (--NextIRQ == 0) {
+                if (Mem[0xFFFE] != 0xFF || Mem[0xFFFF] != 0xFF) {   /* (not before there is a handler) */
+                    IRQRequest ();
+                }
+                Random = (Random * 1103515245UL + 12345) & 0x7FFFFFFF;
+                NextIRQ = 1 + (unsigned) (Random >> 8) % IRQRandom;
+            }
+        }
         Cycles = ExecuteInsn ();
         if (MaxCycles) {
             if (Cycles > RemainCycles) {

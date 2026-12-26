@@ -335,6 +335,7 @@ void  N8_Range (const Node* N, int64_t* Min, int64_t* Max);   /* of the value, s
 int   N8_SameTree (const Node* A, const Node* B);
 int   N8_HasLoad (const Node* N, int VolatileOnly);
 int   N8_HasSetjmp (const Fn* F);
+int  N8_StIsSetjmp (const struct Stmt* S);
 int   N8_IsSetjmp (const char* Name);
 int   N8_WaysIn (const Fn* F, int From, int To);
 int   N8_IsCPointer (const Fn* F, const Node* N);

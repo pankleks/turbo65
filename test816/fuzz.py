@@ -15,8 +15,8 @@ Programs from seed 10000000 on also have
   (a + 2)[i * 3 - j * 4], fields and rows in the same way, elements of 1, 2, 3, 4, 6 and 12 bytes, some arrays at the lowest and highest
   addresses (LOW, HIGH). The program for gcc checks each index;
 - volatile objects, also at fixed addresses in the I/O page. Every access is counted: the simulator's list (address, size, read or
-  write) must have the same accesses as the C program's in each statement, those of one object in the same order (65816 only).
-Programs from seed 20000000 on also have (65816 only)
+  write) must have the same accesses as the C program's in each statement, those of one object in the same order.
+Programs from seed 20000000 on also have
 - loops with a second way in, one in the other, and ways out of both (goto);
 - setjmp and longjmp, also from other functions; variables keep the values they had at the longjmp;
 - functions called by assembly code, signal/raise and bsearch;
@@ -695,6 +695,22 @@ def newend(gen, g):
             P(S('mark'), g, 1, o); P(S('chk', [N('vol', t, *([N('const', 'i', x=j)] if n else []), x=(i, volname(i, t, n, io), n))]), g, 1, o)
     return o
 
+def low_first(want, log):
+    """'' or what is wrong with the order of the bytes: each access of the C program has the low one first. Both lists have the same accesses"""
+    def split(lines):
+        o = [[]]
+        for l in lines: o[-1].append(l) if l[1] else o.append([])
+        return o
+    for k, (x, y) in list(enumerate(zip(split(want), split(log))))[1:]:
+        where = {}; count = {}
+        for j, (c, i, off, n) in enumerate(y):
+            for b in range(n): where.setdefault((i, off + b), []).append(j)
+        for c, i, off, n in x:
+            at = []
+            for b in range(n): q = count.get((i, off + b), 0); count[i, off + b] = q + 1; at += where.get((i, off + b), [])[q:q + 1]
+            if at != sorted(at): return 'volatile: statement %d has not the low byte first: %s%d %d.%d' % (k, c, n, i, off)
+    return ''
+
 def accesses(lines, limit):
     """[(the accesses of a statement, those of each byte in their order)], from lines (r or w, object, offset, size)"""
     out = [{}]
@@ -703,8 +719,8 @@ def accesses(lines, limit):
         for k in range(n): out[-1].setdefault((i, off + k), []).append((c, n))
     return out[:-1] if limit else out
 
-def volcheck(gen, want, log, lbl):
-    """'' or what is different: want and log: the lists of the C program and the simulator"""
+def volcheck(gen, want, log, lbl, most):
+    """'' or what is different: want and log: the lists of the C program and the simulator; most: bytes of an access of the CPU"""
     where = {}
     for i, t, n, io in gen.vols: where[i] = (IO + 16 * (i - 1) if io else lbl['_vo%d' % i], SIZE[t] * (n or 1))
     where[0] = (lbl['_vo_mark'], 1)
@@ -721,10 +737,10 @@ def volcheck(gen, want, log, lbl):
     x, y = accesses(a, cut), accesses(b, cut)
     if not cut and len(x) != len(y): return 'volatile: %d statements, not %d' % (len(y), len(x))
     for k, (p, q) in list(enumerate(zip(x, y)))[1:]:    # (before the first mark: the start of the program clears the memory)
-                # (a long is two accesses of 16 bits)
-        p = {o: [(c, 2 if n == 4 else n) for c, n in v] for o, v in p.items()}
+                # (a long is two accesses of 16 bits, or four of 8)
+        p = {o: [(c, min(n, most)) for c, n in v] for o, v in p.items()}
         if p != q: return 'volatile: statement %d has %s, not %s' % (k, short(q), short(p))
-    return ''
+    return '' if cut else low_first(a, b)
 
 def short(d): return ' '.join('%s%s.%s' % (''.join(c + str(n) for c, n in v), i, off) for (i, off), v in sorted(d.items())) or 'none'
 
@@ -882,9 +898,9 @@ def run_gcc(parts, d, strict=False):
 
 SLOW = True       # give long programs more time
 
-def config(cc):
-    """sim816.cfg with memory for arrays at both ends"""
-    c = open(cc + '/cfg/sim816.cfg').read()
+def config(cc, target):
+    """the target's .cfg with memory for arrays at both ends"""
+    c = open(cc + '/cfg/%s.cfg' % target).read()
     c = c.replace('start = $0200, size = $FFC0 - $0200 - __STACKSIZE__;', 'start = $0400, size = $FDC0 - $0400 - __STACKSIZE__;\n    LOW: file = "", start = $0200, size = $0200;\n    HIGH: file = "", start = $FDC0, size = $0200;')
     return c.replace('FEATURES {', 'SEGMENTS {\n    LOW: load = LOW, type = bss, optional = yes;\n    HIGH: load = HIGH, type = bss, optional = yes;\n}\nFEATURES {')
 
@@ -893,21 +909,21 @@ def run_cc(parts, d, cc, cpu, opts, tag, gen):
     for f, p in zip(files, parts): open(os.path.join(d, f), 'w').write(p)
     target, sim = {'65816': ('sim816', 'sim816'), '6502': ('sim6502', 'sim65')}.get(cpu, ('sim65c02', 'sim65'))
     more = []; look = []
-    if cpu == '65816' and gen.new:
-        open(os.path.join(d, 'new.cfg'), 'w').write(config(cc)); more = ['-C', 'new.cfg']
-        if gen.odd: files += [os.path.join(TESTS, 'faults', f) for f in ('cb.s', 'onirq.s')]
+    if gen.new and (cpu == '65816' or '--turbo' in opts):
+        open(os.path.join(d, 'new.cfg'), 'w').write(config(cc, target)); more = ['-C', 'new.cfg']
+        if gen.odd: files += [os.path.join(TESTS, 'faults', f) for f in ('cb.s', 'onirq.s' if cpu == '65816' else 'onirq8.s')]
     r, o = sh([cc + '/bin/cl65', '-t', target, *more, '-Ln', tag + '.lbl', *opts, '-o', tag, *files], d)
     if r: return b'compile: ' + b' '.join(l for l in o.split(b'\n') if b'Warning' not in l)
     if more:
         lbl = {l.split()[2][1:]: int(l.split()[1], 16) for l in open('%s/%s.lbl' % (d, tag))}
-        look = ['--one-bank', '--watch-out', tag + '.vlog']
+        look = (['--one-bank'] if cpu == '65816' else []) + ['--watch-out', tag + '.vlog']
         for a, n in [(lbl['_vo_mark'], 1)] + [(IO + 16 * (i - 1) if io else lbl['_vo%d' % i], SIZE[t] * (n or 1)) for i, t, n, io in gen.vols]: look += ['--watch', '%d,%d' % (a, n)]
         if gen.odd: look += ['--irq-random', str(gen.irqs)]
     sim = os.path.join(ROOT, 'bin', sim)
     r, o = sh([sim, '-x', '400000000', *look, tag], d)
     if SLOW and is_long(r, o): r, o = sh([sim, '-x', '5000000000', *look, tag], d, 300)       # a long program or an endless loop?
     if more and r == 0:
-        m = volcheck(gen, open(d + '/want.vlog').read().splitlines(), open('%s/%s.vlog' % (d, tag)).read().splitlines(), lbl)
+        m = volcheck(gen, open(d + '/want.vlog').read().splitlines(), open('%s/%s.vlog' % (d, tag)).read().splitlines(), lbl, 2 if cpu == '65816' else 1)
         if m: return m.encode()
     return o + (b'too many cycles' if is_long(r, o) else b'')
 
@@ -937,6 +953,7 @@ def test(gen, d, vs, strict=False):
         out = run_cc(parts, d, ROOT, cpu, o, 't%d' % i, gen)
         # cc65 without its optimizer may write a branch that is too long; ca65 tells it
         if o in ([], ['--turbo']) and b'Range error' in out: continue
+        if cpu != '65816' and b'memory area overflow' in out: continue          # (a very long program: more than 64 KB)
         if out != want: bad.append(((cpu, o), out))
         # what is there of a very long program is right, but it does not end: only the slowest code may be so slow
         if out != want and o in ([], ['--turbo']) and b'too many cycles' in out and want.startswith(so_far(out)): bad.pop(); slow = True

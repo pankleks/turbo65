@@ -412,8 +412,11 @@ static int BitOf (const Ins* P, int Off)
     if (P->Sym == 0 || P->Mode == AM_IMM) {
         return -1;
     }
+    if (P->Sym[0] == '_') {             /* (a name of the program: most of them) */
+        return -1;
+    }
     for (I = 0; I < 9; ++I) {
-        if (strcmp (P->Sym, Names[I].Name) == 0) {
+        if (P->Sym[0] == Names[I].Name[0] && strcmp (P->Sym, Names[I].Name) == 0) {
             V = Names[I].At + P->V + Off;
             return V >= 0 && V < SCRATCH_SIZE ? L_SCR + (int) V : -1;
         }
@@ -614,9 +617,16 @@ static Bits* Alive (void)
 {
     int I, K, Change, Count = F->ICount;
     Bits* In = xmalloc ((Count + 1) * sizeof (Bits));
+    char* Back = xmalloc (Count + 1);   /* labels that something behind them jumps to: only those make another round necessary */
     memset (In, 0, (Count + 1) * sizeof (Bits));
+    memset (Back, 0, Count + 1);
     Areas ();
     FindLabels ();
+    for (I = 0; I < Count; ++I) {
+        if ((IsBranch (&F->I[I]) || F->I[I].Op == I_ADDR) && LabelPos[F->I[I].L & 0xFFFF] <= I) {
+            Back[LabelPos[F->I[I].L & 0xFFFF]] = 1;
+        }
+    }
     do {
         Change = 0;
         for (I = Count - 1; I >= 0; --I) {
@@ -635,17 +645,12 @@ static Bits* Alive (void)
                     }
                 }
             }
-            if (Transfer (P, &L) == 0) {
-                if (memcmp (&L, &In[I], sizeof (L)) != 0) {
-                    In[I] = L;
-                    Change = 1;
-                }
-            } else if (memcmp (&L, &In[I], sizeof (L)) != 0) {          /* it is not there */
-                In[I] = L;
-                Change = 1;
-            }
+            Transfer (P, &L);                                           /* (L stays as it is if the instruction is not needed) */
+            Change |= Back[I] && memcmp (&L, &In[I], sizeof (L)) != 0;
+            In[I] = L;
         }
     } while (Change);
+    xfree (Back);
     return In;
 }
 

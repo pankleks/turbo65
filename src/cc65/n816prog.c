@@ -1042,7 +1042,7 @@ static void Generate (Fn* F)
             break;
         }
     }
-    if (Best.I) {
+    if (Best.I && (N8_ProgIn || !N8_ProgOut)) {         /* (the first of the three times only asks who calls whom) */
         Registers (F, &Best);
     }
     xfree (F->I);

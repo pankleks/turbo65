@@ -2694,7 +2694,7 @@ void N8_Optimize (Fn* Func)
     CleanJumps ();
     Promote ();
     Clean ();
-    for (J = 0; J < 50 && F->Seg->Code->CodeSizeFactor >= 250; ++J) {
+    for (J = 0; J < 50 && IS_FAST (F); ++J) {
         for (I = 0; I < 200 && Rotate (); ++I) {
         }
         SimplifyWithRanges ();

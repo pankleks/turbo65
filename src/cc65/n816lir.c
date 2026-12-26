@@ -10,6 +10,8 @@
 /* cc65 */
 #include "asmlabel.h"
 #include "error.h"
+#include "segments.h"
+#include "codeseg.h"
 #include "n816.h"
 
 static Fn* F;                           /* the function in work */
@@ -1724,7 +1726,7 @@ long N8_Cost (const Fn* Fu, int Size)
     }
     xfree (D);
     xfree (P);
-    return Sum / ALWAYS + 3L * Size;
+    return Sum / ALWAYS + (IS_SMALL (F) ? 60L : 3L) * Size;
 }
 
 /*****************************************************************************/
@@ -1863,4 +1865,20 @@ void N8_Votes (const Fn* Fu, FILE* Out)
             fprintf (Out, "W %s %d %d\n", P->Sym + 1, M, X);
         }
     }
+}
+
+int N8_Length (const Ins* P)
+{
+    return Length (P, P->M == 2) + (P->Far ? P->Op == I_BRA ? 1 : 3 : 0);
+}
+
+int N8_SameIns (const Ins* A, const Ins* B)
+{
+    return Same (A, B);
+}
+
+void N8_Reach (Fn* Fu)
+{
+    F = Fu;
+    FarBranches ();
 }

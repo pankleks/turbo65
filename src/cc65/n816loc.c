@@ -10,6 +10,8 @@
 /* cc65 */
 #include "asmlabel.h"
 #include "error.h"
+#include "segments.h"
+#include "codeseg.h"
 #include "n816.h"
 
 static Fn* F;                           /* the function in work */
@@ -56,7 +58,7 @@ int N8_IsRoutine (const Node* N)
         case N_UDIV: case N_MOD: case N_UMOD:
             return 1;
         case N_MUL:
-            return N->Size == 4 || N->B->Op != N_CONST || N8_MulDigits (N->B->V, 2, D) > 4;
+            return N->Size == 4 || N->B->Op != N_CONST || N8_MulDigits (N->B->V, 2, D) > (IS_SMALL (F) ? 3 : 4);
         case N_SHL: case N_SHR: case N_ASR:
             return N->Size == 4 && N->B->Op != N_CONST;
         default:

@@ -328,7 +328,7 @@ static void Into (Fn* F, char* State, int N)
 /* The functions that F calls; first what those call. State: 1 = in work, 2 = done */
 {
     int I, K, Any = 0;
-    int Faster = F->Seg->Code->CodeSizeFactor >= 250 ? FASTER : 0;
+    int Faster = IS_FAST (F) ? FASTER : 0;
     State[N] = 1;
     for (I = 0; I < F->StCount; ++I) {
         Fn* C = F->St[I]->Op == S_CALL ? Find (F->St[I]->S) : 0;

@@ -416,7 +416,7 @@ int N8_Unroll (Fn* Func)
 {
     int I, J, Factor = (int) Func->Seg->Code->CodeSizeFactor, Most = Factor;
     F = Func;
-    if (Factor < 250 || F->StCount > 1500) {
+    if (!IS_FAST (F) || F->StCount > 1500) {
         return 0;
     }
     for (Last = 0; Last < F->StCount; ++Last) {

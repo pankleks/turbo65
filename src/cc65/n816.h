@@ -253,6 +253,10 @@ struct Fn {
 
 extern Fn* N8_Fns;
 
+/* --codesize, #pragma codesize: less than 100: as small as possible; from 250 on: fast, the code may grow */
+#define IS_SMALL(F)     ((F)->Seg->Code->CodeSizeFactor < 100)
+#define IS_FAST(F)      ((F)->Seg->Code->CodeSizeFactor >= 250)
+
 /* n816rec.c */
 Sym8* N8_Sym (const char* Name);
 void  N8_EachSym (void (*Do) (Sym8* S));
@@ -333,6 +337,13 @@ int   N8_Finalize (Fn* F, int Quick);                   /* returns its size. Qui
 long  N8_Cost (const Fn* F, int Size);                  /* of size and speed */
 void  N8_Print (const Fn* F, FILE* Out);
 void  N8_Votes (const Fn* F, FILE* Out);                /* which sizes of the registers would be good at the calls? */
+
+int   N8_Length (const Ins* P);                         /* bytes, in the finished code */
+int   N8_SameIns (const Ins* A, const Ins* B);
+void  N8_Reach (Fn* F);                                 /* branches that need a JMP, once more */
+
+/* n816out.c */
+void  N8_Outline (void);
 
 /* n816prog.c */
 extern const char* N8_ProgIn;                           /* --program-info */

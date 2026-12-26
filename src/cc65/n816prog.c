@@ -1120,6 +1120,7 @@ void N8_Finish (void)
     if (Info) {
         fclose (Info);
     }
+    N8_Outline ();
 }
 
 void N8_ProgFrames (void)

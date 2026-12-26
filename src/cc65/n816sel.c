@@ -15,6 +15,8 @@
 /* cc65 */
 #include "asmlabel.h"
 #include "error.h"
+#include "segments.h"
+#include "codeseg.h"
 #include "n816.h"
 
 static Fn* F;                           /* the function in work */
@@ -2990,7 +2992,7 @@ static int PushAtOnce (Stmt* S, int N, int* Bytes)
     }
     SP = N8_Node (N_LOAD, 2, N8_Addr (N8_Sym ("c_sp"), 0), 0);
     SP->A->S->Alone = SP->A->S->Zp = 1;
-    if (LoopDepth == 0 && *Bytes <= 8) {
+    if ((LoopDepth == 0 || IS_SMALL (F)) && *Bytes <= 8) {
         static const char* const Room[] = { "n8room2", "n8room3", "n8room4", "n8room5", "n8room6", "n8room7", "n8room8" };
         if (Reserved (&Now.X)) {
             Failed = 1;

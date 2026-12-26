@@ -1,0 +1,52 @@
+name: Turbo65
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux, and Windows tools
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Checkout Source
+        uses: actions/checkout@v4
+      - name: Do some simple style checks
+        run: make checkstyle sorted
+      - name: Build the tools.
+        run: make -j4 bin USER_CFLAGS=-Werror QUIET=1
+      - name: Build the platform libraries.
+        run: make -j4 lib QUIET=1
+      - name: check test that no modules use sp
+        run: make checksp QUIET=1
+      - name: Run the tests for the 65816.
+        run: make test816 QUIET=1
+      - name: Run the regression tests.
+        run: make -j4 test QUIET=1
+      - name: Build 64-bit Windows versions of the tools.
+        run: |
+          make -C src clean QUIET=1
+          make -j4 bin QUIET=1 USER_CFLAGS=-Werror CROSS_COMPILE=x86_64-w64-mingw32-
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+      - name: Build the tools.
+        run: make -j4 bin QUIET=1
+      - name: Build the platform libraries.
+        run: make -j4 lib QUIET=1
+      - name: Run the tests for the 65816.
+        run: make test816 QUIET=1

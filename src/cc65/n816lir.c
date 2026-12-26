@@ -1575,14 +1575,21 @@ static int FarBranches (void)
     return Size;
 }
 
-static void ByteTests (void)
-/* LDA byte, AND #$FF only to see if it is 0: LDA of the byte before it and this one, and XBA has the flags of this one */
+static void Tests (void)
+/* TAX, TXA: TAX sets the flags too. LDA byte, AND #$FF only to see if it is 0: LDA of the byte before it and this one, and XBA has the flags
+** of this one
+*/
 {
     int I;
     Bits* In = Alive ();
     for (I = 0; I + 2 < F->ICount; ++I) {
         Ins* P = &F->I[I];
         Ins* A = P + 1;
+        if (((P->Op == I_TAX && A->Op == I_TXA) || (P->Op == I_TAY && A->Op == I_TYA)) && P->X == 2 && A->M == 2) {
+            *A = *P;
+            P->Op = DELETED;
+            continue;
+        }
         if (P->Op != I_LDA || P->M != 2 || P->Vol || (P->Mode != AM_MEM && P->Mode != AM_X && P->Mode != AM_Y) ||
             (P->V == 0 && (P->Zp || P->Sym == 0)) || (P->Sym == 0 && P->Mode == AM_MEM) || A->M != 2 ||
             !(A->Op == I_ZX || (A->Op == I_AND && A->Mode == AM_IMM && A->Sym == 0 && A->V == 0xFF)) ||
@@ -1596,6 +1603,7 @@ static void ByteTests (void)
         A->V = 0;
     }
     xfree (In);
+    Compact ();
 }
 
 int N8_Finalize (Fn* Func, int Quick)
@@ -1625,7 +1633,7 @@ int N8_Finalize (Fn* Func, int Quick)
     Carry ();
     Modes ();
     Facts ();
-    ByteTests ();
+    Tests ();
     Jumps ();
     F->EntryM = EntryM;
     F->EntryX = EntryX;

@@ -1168,7 +1168,7 @@ static void Binary (Node* N, int Need)
         }
     }
     if (N->Op == N_ADD && B->Op == N_CONST) {
-        long V = (short) B->V;
+        long V = Need == 1 ? (signed char) B->V : (short) B->V;
         if (V >= -3 && V <= 3) {
             EvalA (A, Need);
             for (; V > 0; --V) {

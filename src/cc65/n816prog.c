@@ -469,7 +469,9 @@ static void Load (void)
     for (I = 0; I < DefCount; ++I) {
         AddEscaped (Defs[I].Name);
     }
-    qsort (Escaped, EscapedCount, sizeof (char*), ByName);
+    if (EscapedCount) {
+        qsort (Escaped, EscapedCount, sizeof (char*), ByName);
+    }
     Stack = xmalloc ((PCount + 1) * sizeof (int));
     for (I = 0; I < PCount; ++I) {
         if (P[I].Mark == 0) {
@@ -715,7 +717,7 @@ static void NotInOthers (Sym8* S)
 {
     const char* Name = S->Name + 1;
     if (S->Alone && (FindGlobalSym (Name)->Flags & SC_STORAGEMASK) != SC_STATIC) {
-        S->Alone = N8_ProgIn && bsearch (&Name, Escaped, EscapedCount, sizeof (char*), ByName) == 0;
+        S->Alone = N8_ProgIn && (EscapedCount == 0 || bsearch (&Name, Escaped, EscapedCount, sizeof (char*), ByName) == 0);
     }
 }
 
@@ -781,8 +783,9 @@ static void PutTaken (const Node* N)
 static void PutAsm (const char* T)
 /* The names in an assembly line: called and used */
 {
+    const char* Begin = T;
     for (; *T; ++T) {
-        if (*T == '_' && (T[-1] == ' ' || T[-1] == '\t' || T[-1] == '#' || T[-1] == '<' || T[-1] == '>' || T[-1] == '(')) {
+        if (*T == '_' && T > Begin && strchr (" \t#<>(", T[-1])) {      /* (at the very beginning it is a label) */
             int N = 1;
             while (T[N] == '_' || (T[N] >= '0' && T[N] <= '9') || (T[N] >= 'a' && T[N] <= 'z') || (T[N] >= 'A' && T[N] <= 'Z')) {
                 ++N;

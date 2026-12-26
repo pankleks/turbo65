@@ -2051,6 +2051,8 @@ static int SamePlace (const Dest* D, int K, const Node* T)
     return !D->Vol && T && N8_SameTree (Self (D, K), T);
 }
 
+static int Anywhere (const Dest* D, int Size);
+
 static void AddSub (Node* N, Dest* D)
 {
     int Size = D->Size, K, First = 0, Top;
@@ -2059,9 +2061,21 @@ static void AddSub (Node* N, Dest* D)
     Node* B = N->Op == N_NEG ? N->A : N->B;
     Node* LA[4];
     Node* LB[4];
+    int One = 0;                        /* a + b + 1, a - b - 1: the carry does it */
     if (B->Op == N_CONST && Sub) {
         B = Num (-B->V, B->Size);
         Sub = 0;
+    }
+    if (!Sub && B->Op == N_CONST && (A->Op == N_ADD || A->Op == N_SUB) && A->Size >= Size && A->B->Op != N_CONST && A->A->Op != N_CONST) {
+        if (IsNum (B, A->Op == N_ADD ? 1 : Num (-1, B->Size)->V) && !IsNum (Lane (A->A, 0), 0) && !IsNum (Lane (A->B, 0), 0)) {
+            One = 1;
+            Sub = A->Op == N_SUB;
+            B = A->B;
+            A = A->A;
+        } else if (PostCount == 0 && !D->Vol && Anywhere (D, Size) && CanRmw (D, 0) && (IsNum (Lane (B, 1), 0) || IsNum (Lane (B, 1), 0xFF))) {
+            Wide (A, D);
+            A = D->R >= 0 ? RegNode (D->R) : Mk (N_LOAD, Size, D->Addr, 0);
+        }
     }
     if (!Sub && !AllEasy (B, Size, 0) && AllEasy (A, Size, 0)) {
         Node* T = A;
@@ -2136,7 +2150,9 @@ static void AddSub (Node* N, Dest* D)
                 }
                 memcpy (Old, Posts, sizeof (Old));
                 PostCount = 0;
-                AddSub (Mk (Sub ? N_SUB : N_ADD, N->Size, A, B), &E);
+                T = Mk (Sub ? N_SUB : N_ADD, N->Size, A, B);
+                AddSub (One ? Mk (N_ADD, N->Size, T, Num (Sub ? -1 : 1, N->Size)) : T, &E);
+                T = RegNode (E.R);
                 memcpy (Posts, Old, sizeof (Old));
                 PostCount = Count;
                 for (J = 0; J < Size; ++J) {
@@ -2208,7 +2224,7 @@ static void AddSub (Node* N, Dest* D)
         Opnd O;
         EvalA (LA[K]);
         if (K == First) {
-            Op0 (Sub ? I_SEC : I_CLC);
+            Op0 (Sub != One ? I_SEC : I_CLC);
         }
         if (!Get (LB[K], &O)) {
             Failed = __LINE__;
@@ -2364,6 +2380,56 @@ static void ShiftNum (Node* N, Dest* D)
         }
         while (!Signed && N->Op != N_ROR && Top > 1 && IsNum (L[Top - 1], 0)) {
             --Top;
+        }
+        if (N->Op == N_ROR && R > 4) {                  /* a byte further, and some bits back */
+            int J, Ok = PostCount == 0 && Anywhere (D, Top) && Size == Top;
+            for (K = 0; K < Top; ++K) {
+                L[K] = Lane (A, (K + Q + 1) % From);
+            }
+            for (K = 0; K < Top; ++K) {
+                if (!IsSafe (L[K])) {
+                    R = 1;
+                    break;
+                }
+                for (J = K + 1; J < Top; ++J) {
+                    Ok &= !Clobbers (D, K, L[J], J);
+                }
+            }
+            if (!Ok) {
+                T = Temp (Top);
+                E = ToVar (T->R);
+                E.Size = Top;
+            }
+            if (Failed) {
+                return;
+            }
+            if (K < Top) {
+                Failed = __LINE__;
+                return;
+            }
+            for (I = R; I < 8; ++I) {
+                EvalA (L[Top - 1]);
+                Acc (I_ASL);
+                Lose (REG_A);
+                for (K = 0; K < Top; ++K) {
+                    if (I > R) {
+                        Rmw (I_ROL, &E, K);
+                    } else {
+                        EvalA (L[K]);
+                        Acc (I_ROL);
+                        NewA ();
+                        PutA (&E, K);
+                    }
+                }
+                L[Top - 1] = Self (&E, Top - 1);
+            }
+            if (T) {
+                for (K = 0; K < Size; ++K) {
+                    L[K] = AfterPosts (K < Top ? Self (&E, K) : Num (0, 1), K);
+                }
+                PutAll (D, L, Size);
+            }
+            return;
         }
         if (R == 1 && Top <= Size && N->Op != N_ROR) {
             int Ok = 1, J;

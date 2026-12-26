@@ -3247,6 +3247,11 @@ static void LowVars (void)
     for (I = 0; I < F->VCount; ++I) {
         F->V[I].LowOnly = F->V[I].Size == 2 && !F->V[I].Param && !F->V[I].Static;
     }
+    for (I = 0; N8_Byte && I < F->StCount; ++I) {
+        if (F->St[I]->Op == S_ASSIGN && N8_HasLoad (F->St[I]->A, 1)) {
+            F->V[F->St[I]->R].LowOnly = 0;              /* (all its bytes have to be read) */
+        }
+    }
     do {
         Found = 0;
         for (I = 0; I < F->StCount; ++I) {
@@ -3326,6 +3331,62 @@ static int StUsedOnce (const Stmt* S, int R)
         default:
             return 0;
     }
+}
+
+static const Range* Always;             /* the ranges for the whole function */
+
+static Node* Bytes8 (Node* N)
+{
+    Node *A, *B, *M;
+    if (N == 0) {
+        return 0;
+    }
+    if (N->Op == N_VREG) {
+        const VReg* V = &F->V[N->R];
+        if (N->Size == 2 && N->V == 0 && V->Size == 2 && V->Min >= 0 && V->Max <= 255 && (Always[N->R].Min < 0 || Always[N->R].Max > 255)) {
+            M = xmalloc (sizeof (Node));
+            *M = *N;
+            M->Size = 1;
+            M = N8_Node (N_EXT, 2, M, 0);
+            M->Uns = 1;
+            return M;
+        }
+        return N;
+    }
+    A = Bytes8 (N->A);
+    B = Bytes8 (N->B);
+    if (A != N->A || B != N->B) {               /* (trees may share their parts) */
+        M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        return M;
+    }
+    return N;
+}
+
+static void ByteReads (void)
+/* 8-bit CPUs: where a variable with 16 bits is known to be a byte, only that is read. (No Simp () after this) */
+{
+    int B, I, J;
+    Range* All = 0;
+    MakeBlocks ();
+    N8_FlowRanges (F);
+    KeepRanges (&All);
+    Always = All;
+    for (B = 0; B < N8_BlockCount; ++B) {
+        N8_RangesAt (B);
+        for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
+            Stmt* S = F->St[I];
+            S->A = Bytes8 (S->A);
+            S->B = Bytes8 (S->B);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                S->Arg[J] = Bytes8 (S->Arg[J]);
+            }
+            N8_RangesAfter (S);
+        }
+    }
+    KeepRanges (&All);
 }
 
 static void VolatileReads (void)
@@ -3424,6 +3485,9 @@ void N8_Optimize (Fn* Func)
     CleanJumps ();
     N8_Loops (F);
     JoinStores ();
+    if (N8_Byte) {
+        ByteReads ();
+    }
     LowVars ();
     VolatileReads ();
 }

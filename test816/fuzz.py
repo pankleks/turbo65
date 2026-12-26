@@ -981,7 +981,7 @@ def reduce(gen, seed, vs, d):
     def still(g):
         if time.time() > end: return False
         try: b, m = test(g, d, vs, True)
-        except KeyError: return False
+        except (KeyError, IndexError): return False
         if not b or (m == 'ref') != isref: return False
         return Kind(b[0][1]) == kind
     change = True; tries = 0

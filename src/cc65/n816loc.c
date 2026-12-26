@@ -491,7 +491,8 @@ static int LikeCopy (int R)
     for (I = 0; I < Copies; ++I) {
         int P = CopyA[I] == R ? CopyB[I] : CopyB[I] == R ? CopyA[I] : R;
         const VReg* V = &F->V[P];
-        if (P != R && V->Loc >= 0 && V->Loc < LOC_REG && !V->OnStack && !Overlap (R, 0, V->Loc) && !OnStackOnly (&F->V[R]) &&
+        if (P != R && V->Loc >= 0 && V->Loc < LOC_REG && !V->OnStack && N8_ROOM (&F->V[R]) <= N8_ROOM (V) &&
+            !Overlap (R, 0, V->Loc) && !OnStackOnly (&F->V[R]) &&
             !(LOC_KIND (V->Loc) == LOC_SCRATCH && F->V[R].Cross)) {
             F->V[R].Loc = V->Loc;
             return 1;

@@ -726,6 +726,7 @@ static void CountToZero (void)
         F->V[V].Min = -32768;
         F->V[V].Max = 32767;
         F->V[V].Narrow = 0;
+        F->V[V].Least = F->V[V].Most = 0;
         if (F->V[V].Param) {
             Stmt* S = N8_NewStmt (S_ASSIGN);
             S->R = V;
@@ -903,6 +904,12 @@ static void DropCopies (void)
         F->St[J++] = F->St[I];
     }
     F->StCount = J;
+}
+
+void N8_Lives (Fn* Func)
+{
+    F = Func;
+    Lives ();
 }
 
 void N8_Loops (Fn* Func)

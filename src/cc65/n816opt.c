@@ -1466,6 +1466,10 @@ static void Bounds (int R, long* Min, long* Max)
         *Min = V->Uns ? 0 : -128;
         *Max = V->Uns ? 255 : 127;
     }
+    if (V->Least < V->Most) {
+        *Min = V->Least;
+        *Max = V->Most;
+    }
 }
 
 static void NoteSteps (const Node* N)
@@ -2337,25 +2341,74 @@ static int Rotate (void)
 
 /* -- values of registers that are worked out again and again: i * 12 of things[i].x -- */
 
-static int OnlyReg (const Node* N)
-/* The register whose value alone the tree is made of; -1: others, or loads */
+static int RegsOf (const Node* N, int* R, int Count)
+/* The registers (at most two) whose values alone the tree is made of; returns their number, -1: more, or loads */
 {
-    int A, B;
+    int I;
     switch (N->Op) {
+        case N_CONST:
+            return Count;
         case N_VREG:
-            return N->R;
-        case N_EXT: case N_LO:
-            return OnlyReg (N->A);
-        case N_ADD: case N_SUB: case N_SHL: case N_MUL: case N_AND:
-            A = OnlyReg (N->A);
-            if (N->B->Op == N_CONST) {
-                return A;
+            for (I = 0; I < Count && R[I] != N->R; ++I) {
             }
-            B = OnlyReg (N->B);
-            return A == B ? A : -1;
+            if (I == 2) {
+                return -1;
+            }
+            R[I] = N->R;
+            return I == Count ? Count + 1 : Count;
+        case N_EXT: case N_LO:
+            return RegsOf (N->A, R, Count);
+        case N_ADD: case N_SUB: case N_SHL: case N_MUL: case N_AND:
+            Count = RegsOf (N->A, R, Count);
+            return Count < 0 ? -1 : RegsOf (N->B, R, Count);
         default:
             return -1;
     }
+}
+
+static int Contains (const Node* N, int R)
+{
+    return N && ((N->Op == N_VREG && N->R == R) || Contains (N->A, R) || Contains (N->B, R));
+}
+
+static int Linear (const Node* N, int V, long* By)
+/* Does the value change by BY when the register changes by 1? */
+{
+    long A, B;
+    switch (N->Op) {
+        case N_CONST:
+            *By = 0;
+            return 1;
+        case N_VREG:
+            *By = N->R == V;
+            return N->R != V || (N->Size == 2 && N->V == 0);
+        case N_ADD: case N_SUB:
+            if (N->Size != 2 || !Linear (N->A, V, &A) || !Linear (N->B, V, &B)) {
+                return 0;
+            }
+            *By = N->Op == N_ADD ? A + B : A - B;
+            return 1;
+        case N_SHL: case N_MUL:
+            if (N->Size != 2 || N->B->Op != N_CONST || !Linear (N->A, V, &A)) {
+                return 0;
+            }
+            *By = N->Op == N_SHL ? A << N->B->V : A * N->B->V;
+            return 1;
+        default:
+            *By = 0;
+            return !Contains (N, V);
+    }
+}
+
+static int MovesBy (const Stmt* S, const Node* N, int V, long* By)
+/* The statement gives the register a new value: does the value of the tree only change by a number? */
+{
+    if (S->Op != S_ASSIGN || S->A->Op != N_ADD || S->A->Size != 2 || S->A->A->Op != N_VREG || S->A->A->R != V || S->A->B->Op != N_CONST ||
+        !Linear (N, V, By)) {
+        return 0;
+    }
+    *By = (short) (*By * S->A->B->V);
+    return 1;
 }
 
 static int Costs (const Node* N)
@@ -2365,7 +2418,7 @@ static int Costs (const Node* N)
         case N_EXT:
             return Costs (N->A) + 3;
         case N_ADD: case N_SUB:
-            return Costs (N->A) + 5;
+            return Costs (N->A) + Costs (N->B) + (N->Op == N_SUB && N->B->Op == N_VREG ? 9 : 5);
         case N_AND:
             return Costs (N->A) + 3;
         case N_SHL:
@@ -2394,11 +2447,12 @@ static long LoopWeight (int Block)
 static void NoteOften (Node* N, const Node* In, int Block)
 /* (the same index twice in a block is there in X or Y, but not a part of two of them) */
 {
-    int I;
+    int I, R[2];
     if (N == 0) {
         return;
     }
-    if ((N->Op == N_SHL || N->Op == N_MUL) && N->Size == 2 && N->B->Op == N_CONST && Costs (N) > 1 && OnlyReg (N) >= 0) {
+    if (N->Size == 2 && (((N->Op == N_SHL || N->Op == N_MUL) && N->B->Op == N_CONST) || ((N->Op == N_ADD || N->Op == N_SUB) && N->B->Op != N_CONST)) &&
+        Costs (N) > 1 && RegsOf (N, R, 0) > 0) {
         for (I = 0; I < OftenCount && !N8_SameTree (Often[I], N); ++I) {
         }
         if (I < 200) {
@@ -2417,7 +2471,9 @@ static void NoteOften (Node* N, const Node* In, int Block)
                 OftenUses[I] += LoopWeight (Block);
             }
         }
-        return;
+        if (N->Op == N_SHL || N->Op == N_MUL) {
+            return;
+        }
     }
     NoteOften (N->A, N, Block);
     NoteOften (N->B, N, Block);
@@ -2448,7 +2504,7 @@ static Node* UseInstead (Node* N, const Node* What, Node* By)
 static int KeepOften (void)
 /* The best of them gets a register that always follows the one it is made of. (N8_Liveness was just called) */
 {
-    int B, I, J, Best = -1, R, V;
+    int B, I, J, K, Best = -1, R, V[2], Count;
     long Gain = 5;
     OftenCount = 0;
     for (B = 0; B < N8_BlockCount; ++B) {
@@ -2464,21 +2520,34 @@ static int KeepOften (void)
     for (I = 0; I < OftenCount; ++I) {
         int C = Costs (Often[I]);
         long G, Defs = 0;
-        V = OnlyReg (Often[I]);
-        if (F->V[V].Static || (!F->V[V].Param && (F->V[V].Entry || BIT_GET (N8_Blocks[0].In, V)))) {
-            continue;
+        Count = RegsOf (Often[I], V, 0);
+        for (K = 0; K < Count; ++K) {
+            const VReg* P = &F->V[V[K]];
+            if (P->Static || (!P->Param && (P->Entry || BIT_GET (N8_Blocks[0].In, V[K])))) {
+                break;
+            }
+            if (P->Param) {
+                Defs = C + 4;
+            }
         }
-        if (F->V[V].Param) {
-            Defs = 1;
+        if (K < Count) {
+            continue;
         }
         for (B = 0; B < N8_BlockCount; ++B) {
             for (J = N8_Blocks[B].First; J < N8_Blocks[B].End; ++J) {
-                if (F->St[J]->R == V) {
-                    Defs += LoopWeight (B);
+                const Stmt* S = F->St[J];
+                long By;
+                if (S->R >= 0 && (S->R == V[0] || (Count == 2 && S->R == V[1]))) {
+                    int Step = MovesBy (S, Often[I], S->R, &By);
+                    Defs += LoopWeight (B) * (!Step ? C + 4 : By == 0 ? 0 : By >= -2 && By <= 2 ? 5 : 13);
+                }
+                if (F->Rec != REC_NO && S->Op == S_CALL && BIT_GET (N8_Blocks[B].Out, V[0]) && BIT_GET (N8_Blocks[B].Out, V[Count - 1]) &&
+                    N8_ProgReenters (F, S)) {
+                    Defs += LoopWeight (B) * 25;                        /* one more value to save and to get back */
                 }
             }
         }
-        G = OftenUses[I] * C - Defs * (C + 4);
+        G = OftenUses[I] * C - Defs;
         if (G > Gain) {
             Gain = G;
             Best = I;
@@ -2487,14 +2556,16 @@ static int KeepOften (void)
     if (Best < 0) {
         return 0;
     }
-    V = OnlyReg (Often[Best]);
+    Count = RegsOf (Often[Best], V, 0);
     R = N8_NewReg (F, 2);
     N8_Range (Often[Best], &F->V[R].Min, &F->V[R].Max);
+    F->V[R].Least = F->V[R].Min;
+    F->V[R].Most = F->V[R].Max;
     {
         Stmt** New = xmalloc ((2 * F->StCount + 2) * sizeof (Stmt*));
         Node* By = N8_Reg (F, R);
         int N = 0;
-        if (F->V[V].Param) {
+        if (F->V[V[0]].Param || (Count == 2 && F->V[V[1]].Param)) {
             Stmt* T = N8_NewStmt (S_ASSIGN);
             T->R = R;
             T->A = Often[Best];
@@ -2508,10 +2579,11 @@ static int KeepOften (void)
                 S->Arg[J] = UseInstead (S->Arg[J], Often[Best], By);
             }
             New[N++] = S;
-            if (S->R == V) {
+            if (S->R >= 0 && (S->R == V[0] || (Count == 2 && S->R == V[1]))) {
                 Stmt* T = N8_NewStmt (S_ASSIGN);
+                long By;
                 T->R = R;
-                T->A = Often[Best];
+                T->A = MovesBy (S, Often[Best], S->R, &By) ? Simp (N8_Node (N_ADD, 2, N8_Reg (F, R), N8_Const (By, 2))) : Often[Best];
                 New[N++] = T;
             }
         }
@@ -2547,6 +2619,8 @@ void N8_Optimize (Fn* Func)
             break;
         }
     }
+    N8_Lives (F);
+    SimplifyWithRanges ();
     N8_Liveness (F);
     for (I = 0; I < 10 && KeepOften (); ++I) {
         N8_Liveness (F);

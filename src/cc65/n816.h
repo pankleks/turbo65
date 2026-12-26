@@ -139,6 +139,7 @@ typedef struct {
     unsigned char   Entry;              /* its value at the entry is used */
     unsigned char   Static;             /* a static variable in the source: never on the C stack */
     long            Min, Max;           /* its values are in this range */
+    long            Least, Most;        /* .. never outside this one, if Least < Most */
     long            TMin, TMax;
     long            Weight;
     int             Loc;                /* place: LOC_xxx + offset; OnStack: offset in the stack frame; -1: none */
@@ -307,6 +308,7 @@ void  N8_RangesAfter (const Stmt* S);                   /* .. behind the stateme
 #define BIT_CLR(b, n)   ((b)[(n) / 32] &= ~(1u << ((n) % 32)))
 
 /* n816loop.c */
+void  N8_Lives (Fn* F);
 void  N8_Loops (Fn* F);
 
 /* n816loc.c */

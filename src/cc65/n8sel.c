@@ -2131,6 +2131,9 @@ static void AddSub (Node* N, Dest* D)
                 Post Old[POSTS];
                 int Count = PostCount;
                 Node* L[4];
+                if (Failed) {                   /* (no room: T is not a place of its own) */
+                    return;
+                }
                 memcpy (Old, Posts, sizeof (Old));
                 PostCount = 0;
                 AddSub (Mk (Sub ? N_SUB : N_ADD, N->Size, A, B), &E);

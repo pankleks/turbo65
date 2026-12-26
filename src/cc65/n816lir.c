@@ -1220,6 +1220,10 @@ static int Reuse (void)
                 break;
             }
             Written |= Touches (Q, 1);
+            if (Q->X == 1 && Bytes == 2) {              /* X and Y have 8 bits here: a high byte does not survive it */
+                Written |= IN_X | IN_Y;
+                Free = 0;
+            }
             if (Touches (Q, 0) & (1 << To)) {
                 Free = 0;
             }

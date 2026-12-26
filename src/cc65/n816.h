@@ -310,6 +310,9 @@ void  N8_RangesAfter (const Stmt* S);                   /* .. behind the stateme
 #define BIT_SET(b, n)   ((b)[(n) / 32] |= 1u << ((n) % 32))
 #define BIT_CLR(b, n)   ((b)[(n) / 32] &= ~(1u << ((n) % 32)))
 
+/* n816unr.c */
+int   N8_Unroll (Fn* F);
+
 /* n816loop.c */
 void  N8_Lives (Fn* F);
 void  N8_Loops (Fn* F);

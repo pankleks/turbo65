@@ -9,7 +9,9 @@
 
 /* cc65 */
 #include "error.h"
+#include "codeseg.h"
 #include "n816.h"
+#include "segments.h"
 
 #define MIN16   (-32768L)
 #define MAX16   32767L
@@ -2661,16 +2663,10 @@ static int KeepOften (void)
     return 1;
 }
 
-void N8_Optimize (Fn* Func)
+static void Clean (void)
+/* Again and again, until nothing changes */
 {
     int I, Change;
-    F = Func;
-    for (I = 0; I < F->VCount; ++I) {
-        Full (F->V[I].Size, &F->V[I].Min, &F->V[I].Max);
-    }
-    SimplifyAll ();
-    CleanJumps ();
-    Promote ();
     for (I = 0; I < 12; ++I) {
         SimplifyWithRanges ();
         Change = CleanJumps ();
@@ -2684,6 +2680,32 @@ void N8_Optimize (Fn* Func)
         if (!Change) {
             break;
         }
+    }
+}
+
+void N8_Optimize (Fn* Func)
+{
+    int I, J;
+    F = Func;
+    for (I = 0; I < F->VCount; ++I) {
+        Full (F->V[I].Size, &F->V[I].Min, &F->V[I].Max);
+    }
+    SimplifyAll ();
+    CleanJumps ();
+    Promote ();
+    Clean ();
+    for (J = 0; J < 50 && F->Seg->Code->CodeSizeFactor >= 250; ++J) {
+        for (I = 0; I < 200 && Rotate (); ++I) {
+        }
+        SimplifyWithRanges ();
+        CleanJumps ();
+        if (N8_Unroll (F) == 0) {
+            break;
+        }
+        for (I = 0; I < F->VCount; ++I) {
+            Full (F->V[I].Size, &F->V[I].Min, &F->V[I].Max);
+        }
+        Clean ();
     }
     N8_Lives (F);
     SimplifyWithRanges ();

@@ -2359,17 +2359,19 @@ static int OnlyReg (const Node* N)
 }
 
 static int Costs (const Node* N)
-/* About how many bytes to work it out in A? */
+/* About how many cycles to work it out in A, more than the register takes? */
 {
     switch (N->Op) {
         case N_EXT:
             return Costs (N->A) + 3;
-        case N_ADD: case N_AND: case N_SUB:
-            return Costs (N->A) + 3 + (N->Op != N_AND);
+        case N_ADD: case N_SUB:
+            return Costs (N->A) + 5;
+        case N_AND:
+            return Costs (N->A) + 3;
         case N_SHL:
-            return Costs (N->A) + (N->B->V < 5 ? (int) N->B->V : 5);
+            return Costs (N->A) + (N->B->V < 5 ? 2 * (int) N->B->V : 10);
         case N_MUL:
-            return Costs (N->A) + (N->Size == 2 ? 10 : 20);
+            return Costs (N->A) + (N->Size == 2 ? 20 : 40);
         case N_LO:
             return Costs (N->A);
         default:
@@ -2378,11 +2380,19 @@ static int Costs (const Node* N)
 }
 
 static Node* Often[200];                /* the values, */
-static int OftenUses[200];              /* in how many blocks each */
+static long OftenUses[200];             /* how often each is used, 8 times more in a loop */
 static int OftenBlock[200];
+static const Node* OftenIn[200];        /* the value that it was a part of */
 static int OftenCount;
 
-static void NoteOften (Node* N, int Block)
+static long LoopWeight (int Block)
+{
+    int D = N8_Blocks[Block].Depth;
+    return 1L << (3 * (D < 4 ? D : 4));
+}
+
+static void NoteOften (Node* N, const Node* In, int Block)
+/* (the same index twice in a block is there in X or Y, but not a part of two of them) */
 {
     int I;
     if (N == 0) {
@@ -2398,15 +2408,19 @@ static void NoteOften (Node* N, int Block)
                 OftenBlock[I] = -1;
                 ++OftenCount;
             }
-            if (OftenBlock[I] != Block) {
+            if (In && In->Op == N_ADD && In->B->Op != N_VREG && In->A->Op != N_VREG && In->B->Op != N_LOAD) {
+                In = N;
+            }
+            if (OftenBlock[I] != Block || (OftenIn[I] != In && !(OftenIn[I] && In && N8_SameTree (OftenIn[I], In)))) {
                 OftenBlock[I] = Block;
-                ++OftenUses[I];
+                OftenIn[I] = In;
+                OftenUses[I] += LoopWeight (Block);
             }
         }
         return;
     }
-    NoteOften (N->A, Block);
-    NoteOften (N->B, Block);
+    NoteOften (N->A, N, Block);
+    NoteOften (N->B, N, Block);
 }
 
 static Node* UseInstead (Node* N, const Node* What, Node* By)
@@ -2434,28 +2448,37 @@ static Node* UseInstead (Node* N, const Node* What, Node* By)
 static int KeepOften (void)
 /* The best of them gets a register that always follows the one it is made of. (N8_Liveness was just called) */
 {
-    int B, I, J, Best = -1, Gain = 5, R, V;
+    int B, I, J, Best = -1, R, V;
+    long Gain = 5;
     OftenCount = 0;
     for (B = 0; B < N8_BlockCount; ++B) {
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
             const Stmt* S = F->St[I];
-            NoteOften (S->A, B);
-            NoteOften (S->B, B);
+            NoteOften (S->A, 0, B);
+            NoteOften (S->B, 0, B);
             for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
-                NoteOften (S->Arg[J], B);
+                NoteOften (S->Arg[J], 0, B);
             }
         }
     }
     for (I = 0; I < OftenCount; ++I) {
-        int Defs = 0, C = Costs (Often[I]), G;
+        int C = Costs (Often[I]);
+        long G, Defs = 0;
         V = OnlyReg (Often[I]);
-        if (F->V[V].Param || F->V[V].Static || F->V[V].Entry || BIT_GET (N8_Blocks[0].In, V)) {
+        if (F->V[V].Static || (!F->V[V].Param && (F->V[V].Entry || BIT_GET (N8_Blocks[0].In, V)))) {
             continue;
         }
-        for (J = 0; J < F->StCount; ++J) {
-            Defs += F->St[J]->R == V;
+        if (F->V[V].Param) {
+            Defs = 1;
         }
-        G = OftenUses[I] * C - Defs * (C + 3);
+        for (B = 0; B < N8_BlockCount; ++B) {
+            for (J = N8_Blocks[B].First; J < N8_Blocks[B].End; ++J) {
+                if (F->St[J]->R == V) {
+                    Defs += LoopWeight (B);
+                }
+            }
+        }
+        G = OftenUses[I] * C - Defs * (C + 4);
         if (G > Gain) {
             Gain = G;
             Best = I;
@@ -2468,9 +2491,15 @@ static int KeepOften (void)
     R = N8_NewReg (F, 2);
     N8_Range (Often[Best], &F->V[R].Min, &F->V[R].Max);
     {
-        Stmt** New = xmalloc ((2 * F->StCount + 1) * sizeof (Stmt*));
+        Stmt** New = xmalloc ((2 * F->StCount + 2) * sizeof (Stmt*));
         Node* By = N8_Reg (F, R);
         int N = 0;
+        if (F->V[V].Param) {
+            Stmt* T = N8_NewStmt (S_ASSIGN);
+            T->R = R;
+            T->A = Often[Best];
+            New[N++] = T;
+        }
         for (I = 0; I < F->StCount; ++I) {
             Stmt* S = F->St[I];
             S->A = UseInstead (S->A, Often[Best], By);
@@ -2486,7 +2515,7 @@ static int KeepOften (void)
                 New[N++] = T;
             }
         }
-        F->StMax = 2 * F->StCount + 1;
+        F->StMax = 2 * F->StCount + 2;
         F->StCount = N;
         xfree (F->St);
         F->St = New;

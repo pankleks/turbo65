@@ -202,16 +202,16 @@ static Node* Reciprocal (Node* N, int64_t Max)
     return BestM ? N8_Simplify (N8_Node (N_SHR, 2, N8_Node (N_MUL, 2, N->A, N8_Const (BestM, 2)), N8_Const (BestS, 2))) : 0;
 }
 
-static int Paired (int I)
+int N8_Paired (const Fn* F, int I)
 /* Is the statement a / b, and the next one a % b? One routine does both */
 {
     const Node* N = F->St[I]->A;
     const Node* M;
-    if (F->St[I]->Op != S_ASSIGN || N->Op != N_UDIV || I + 1 == F->StCount || F->St[I + 1]->Op != S_ASSIGN) {
+    if (F->St[I]->Op != S_ASSIGN || (N->Op != N_UDIV && !(N8_Byte && N->Op == N_DIV && N->Size == 2)) || I + 1 == F->StCount || F->St[I + 1]->Op != S_ASSIGN) {
         return 0;
     }
     M = F->St[I + 1]->A;
-    return M->Op == N_UMOD && M->Size == N->Size && N8_SameTree (N->A, M->A) && N8_SameTree (N->B, M->B);
+    return M->Op == (N->Op == N_DIV ? N_MOD : N_UMOD) && M->Size == N->Size && N8_SameTree (N->A, M->A) && N8_SameTree (N->B, M->B);
 }
 
 static Node* Shorter (Node* N, int Pair)
@@ -262,6 +262,9 @@ void N8_Divisions (Fn* Func)
             I += New;
         } while (New);
     }
+    if (N8_Byte) {                      /* (the choice of the routine comes with the code) */
+        return;
+    }
     N8_Liveness (F);
     N8_FlowRanges (F);
     Count = F->VCount;
@@ -274,7 +277,7 @@ void N8_Divisions (Fn* Func)
         N8_RangesAt (B);
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
             Stmt* S = F->St[I];
-            S->A = Shorter (S->A, Paired (I));
+            S->A = Shorter (S->A, N8_Paired (F, I));
             S->B = Shorter (S->B, 0);
             for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
                 S->Arg[J] = Shorter (S->Arg[J], 0);

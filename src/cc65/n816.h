@@ -379,6 +379,7 @@ int   N8_Unroll (Fn* F);
 
 /* n816div.c */
 void  N8_Divisions (Fn* F);
+int   N8_Paired (const Fn* F, int I);
 
 /* n816loop.c */
 void  N8_Lives (Fn* F);

@@ -3484,8 +3484,9 @@ static Node* Fixed (int Loc, int Size)
     return RegNode (R);
 }
 
-static void Routine (Dest* D, Node* N)
-/* Multiply and divide: the operands to ptr3 and ptr4 (4 bytes: ptr1, ptr2 and ptr3, ptr4), the result is in A, X, sreg */
+static void Routine (Dest* D, Node* N, Dest* Quot)
+/* Multiply and divide: the operands to ptr3 and ptr4 (4 bytes: ptr1, ptr2 and ptr3, ptr4), the result is in A, X, sreg. With Quot it is a % b,
+** and a / b goes there: it is in ptr3, or ptr1 and ptr2 */
 {
     int Size = N->Size;
     Node* A = Ready (N->A);
@@ -3495,11 +3496,19 @@ static void Routine (Dest* D, Node* N)
     int SA = InBytes (A, &MinA, &MaxA), SB = InBytes (N->B, &MinB, &MaxB);
     nop_t Op = N->Op;
     const char* Name;
+    const char* Words = 0;              /* the product of two words is a long */
     Dest E;
     if (MinA >= 0 && MinB >= 0) {
         Op = Op == N_DIV ? N_UDIV : Op == N_MOD ? N_UMOD : Op;
     }
-    if (Size == 4) {
+    if (Size == 4 && Op == N_MUL && !IS_SMALL (F)) {
+        if (MinA >= 0 && MaxA <= 0xFFFF && MinB >= 0 && MaxB <= 0xFFFF) {
+            Words = "n8bumull";
+        } else if (MinA >= -0x8000 && MaxA <= 0x7FFF && MinB >= -0x8000 && MaxB <= 0x7FFF) {
+            Words = "n8bsmull";
+        }
+    }
+    if (Size == 4 && !Words) {
         B = Ready (N->B);
         if (TempUsed & 0x0F) { Failed = __LINE__; }
         TempUsed |= 0x0F;
@@ -3511,7 +3520,7 @@ static void Routine (Dest* D, Node* N)
         WideTo (A, &E);
         Name = Op == N_MUL ? "n8blmul" : Op == N_DIV ? "n8bldiv" : Op == N_MOD ? "n8blmod" : Op == N_UDIV ? "n8bludiv" : "n8blumod";
     } else {
-        int Small = SA == 1 && SB == 1 && Op != N_DIV && Op != N_MOD;
+        int Small = SA == 1 && SB == 1 && Op != N_DIV && Op != N_MOD && !Words;
         B = Ready (N->B);
         if (TempUsed & 0x0C) { Failed = __LINE__; }
         TempUsed |= 0x0C;
@@ -3525,11 +3534,29 @@ static void Routine (Dest* D, Node* N)
         E = ToVar (P->R);
         E.Size = Small ? 1 : 2;
         WideTo (A, &E);
-        Name = Small ? (Op == N_MUL ? "n8bmulb" : Op == N_UDIV ? "n8budivb" : "n8bumodb")
+        Name = Words ? Words : Quot && Op == N_MOD ? "n8bdivmod" : Small ? (Op == N_MUL ? "n8bmulb" : Op == N_UDIV ? "n8budivb" : "n8bumodb")
                      : Op == N_MUL ? "n8bmul" : Op == N_DIV ? "n8bdiv" : Op == N_MOD ? "n8bmod" : Op == N_UDIV ? "n8budiv" : "n8bumod";
     }
     Call (Name);
     FromAX (D, Size);
+    if (Quot && (Quot->R < 0 || F->V[Quot->R].Loc >= 0)) {
+        P = Fixed (LOC_SCRATCH + SCRATCH_VARS - (Size == 4 ? 4 : 0), Size);
+        if (strcmp (Name, "n8bumodb") == 0) {
+            P = N8_Ext (Lane (P, 0), 2, 1);
+        }
+        WideTo (P, Quot);
+    }
+}
+
+static int IsPair (int I)
+/* Are the two statements done with one call? (The rest of a long must not go where the quotient is) */
+{
+    const VReg* V;
+    if (I + 1 >= F->StCount || !N8_Paired (F, I) || !N8_IsRoutine (F, F->St[I]->A)) {
+        return 0;
+    }
+    V = &F->V[F->St[I + 1]->R];
+    return F->St[I]->A->Size == 2 || V->Loc < 0 || V->OnStack || LOC_KIND (V->Loc) != LOC_SCRATCH || LOC_OFFS (V->Loc) + V->Size <= SCRATCH_VARS - 4;
 }
 
 static void Assign (int R, Node* N)
@@ -3558,7 +3585,7 @@ static void Assign (int R, Node* N)
         return;
     }
     if (N->Op != N_VREG && N8_IsRoutine (F, N)) {
-        Routine (&D, N);
+        Routine (&D, N, 0);
         return;
     }
     if (IsVolatile (N) && D.Size == N->Size && F->V[R].Loc >= 0) {
@@ -4382,6 +4409,7 @@ static int Select (Fn* Func)
     for (I = J = 0; I < F->StCount && !Failed; ++I) {
         Stmt* S = F->St[I];
         int From = F->ICount;
+        int Next = I + IsPair (I);
         TempUsed = CacheCount = 0;
         Pin[REG_X] = Pin[REG_Y] = 0;
         while (J + 1 < N8_BlockCount && I >= N8_Blocks[J].End) {
@@ -4389,7 +4417,7 @@ static int Select (Fn* Func)
         }
         LoopDepth = J < N8_BlockCount ? N8_Blocks[J].Depth : 0;
         for (K = 0; K < 3; ++K) {
-            Keep[K] = OutVar[K][I];
+            Keep[K] = OutVar[K][Next];
             if (LiveVar[K][I] && N8_StUses (S, LiveVar[K][I] - 1)) {
                 Keep[K] = LiveVar[K][I];
             }
@@ -4409,7 +4437,16 @@ static int Select (Fn* Func)
                 }
                 SetVars (I);
                 break; }
-            case S_ASSIGN:  Assign (S->R, S->A); break;
+            case S_ASSIGN:
+                if (Next > I) {
+                    Dest D = ToVar (F->St[Next]->R);
+                    Dest Quot = ToVar (S->R);
+                    Routine (&D, F->St[Next]->A, &Quot);
+                    I = Next;
+                } else {
+                    Assign (S->R, S->A);
+                }
+                break;
             case S_STORE:   Store (S->A, S->B, S->Size, S->Vol); break;
             case S_CALL:    CallFn (S); break;
             case S_JUMP:

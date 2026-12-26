@@ -3756,9 +3756,7 @@ void N8_Optimize (Fn* Func)
     CleanJumps ();
     N8_Loops (F);
     JoinStores ();
-    if (!N8_Byte) {
-        N8_Divisions (F);
-    }
+    N8_Divisions (F);
     if (N8_Byte) {
         ByteReads ();
     }

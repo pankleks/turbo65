@@ -345,7 +345,7 @@ static void Analyze (void)
                 if (F->Rec != REC_NO && N8_ProgReenters (F, S)) {
                     Cross |= CROSS_REENTER;
                 }
-            } else if (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A)) {
+            } else if (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A) && !(N8_Byte && N8_Paired (F, I))) {
                 Cross = CROSS_CALL;
             }
             if (Cross) {

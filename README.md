@@ -2,9 +2,9 @@
 
 **A C compiler for the 65816 that makes small and fast code. Size matters. Speed too.**
 
-Turbo65 is based on [cc65](https://github.com/cc65/cc65). Many thanks to its authors: the C front end, the assembler, the linker, the libraries and decades of work are theirs. Turbo65 adds a new code generator for the W65C816S, made with the help of AI.
+Turbo65 is based on [cc65](https://github.com/cc65/cc65). Many thanks to its authors: the C front end, the assembler, the linker, the libraries and decades of work are theirs. Turbo65 adds a new code generator for the W65C816S, and one for the 65C02 and the 6502, made with the help of AI.
 
-> **This is a preview.** The code it makes has run in a simulator and an emulator, **not yet on a real W65C816S**. For the 6502 and 65C02 it makes almost the same code as cc65 does; a new code generator for them is planned.
+> **This is a preview.** The code it makes has run in a simulator and an emulator, **not yet on a real W65C816S**. For the 6502 and 65C02 there is a new code generator, too: switch it on with `--turbo`. Without that option they get almost the same code as from cc65.
 
 ## Results
 
@@ -31,6 +31,26 @@ Please read these numbers with care:
 - LLVM-MOS is still faster in some programs, most clearly in `aes`.
 - Versions, options, programs and method are in [`doc/benchmark.md`](doc/benchmark.md).
 
+### 6502 and 65C02
+
+The same programs, with `--turbo`. Compared with cc65 V2.19 as above.
+
+| 6502 | Speed | Size | Size with library | Right results |
+|---|--:|--:|--:|--:|
+| **Turbo65 `--turbo --small`** | 2.9x | -23 % | **-38 %** | 26 of 26 |
+| **Turbo65 `--turbo -O`** | 3.2x | -23 % | -36 % | 26 of 26 |
+| **Turbo65 `--turbo --fast`** | 3.2x | -14 % | -30 % | 26 of 26 |
+| Oscar64 `-O3 -xz -OM` | **3.5x** | -19 % | -32 % | 21 of 26 |
+| Oscar64 `-Os` | 3.2x | **-32 %** | -40 % | 20 of 26 |
+| LLVM-MOS `-O3` | 2.5x | +66 % | +26 % | 26 of 26 |
+| LLVM-MOS `-Oz` | 2.3x | -5 % | -25 % | 26 of 26 |
+| vbcc `-O3 -speed -force-statics` | 2.1x | +151 % | +88 % | 26 of 26 |
+| cc65 V2.19 | 1.0x | 0 | 0 | 26 of 26 |
+
+- **Oscar64 is faster.** In the 21 programs that it gets right with `-O3 -xz -OM`, Turbo65 `-O` needs 1.12 times as many cycles; the code is about as large. It is most clearly ahead in recursive functions and in `dhry`.
+- On the 65C02 Turbo65 is about 2 % faster than on the 6502 and the code is 1 % smaller.
+- With no zero page at all for variables (`--zp-frame 0`), as on a C64 or an Apple II, Turbo65 `-O` reaches 2.6x and -15 %.
+
 ## Try it
 
 ```sh
@@ -45,6 +65,8 @@ bin/cl65 -t sim816 -O -o hello hello.c
 bin/sim816 -c hello
 ```
 
+For the 6502 and 65C02 add `--turbo`: `bin/cl65 -t c64 --turbo -O -o hello.prg hello.c`.
+
 It needs `make` and gcc or clang. For other targets add `--cpu 65816`, for example `-t none --cpu 65816`.
 
 `sim816` is a small simulator that runs the program, prints its output and counts the cycles.
@@ -56,7 +78,8 @@ Give all C files in one command: `cl65 ... -O main.c game.c sound.s`. Turbo65 th
 | `-O` | the balance of size and speed |
 | `--small` | smallest code |
 | `--fast` | fastest code: also unrolls loops, takes more memory |
-| `--zp-frame n` | bytes of zero page for variables, 80 by default |
+| `--turbo` | 6502, 65C02: the new code generator |
+| `--zp-frame n` | bytes of zero page for variables, 80 by default; fewer if the target has no room |
 | `#pragma codesize (push, 300)` | fast code for a few functions only |
 
 The last one is often the best choice: build the program with `--small` and mark the few functions where the time goes. A game of ours became 8 % smaller that way at the same speed.
@@ -98,6 +121,12 @@ The pointer is in X, the counter in Y. cc65 keeps all three variables on its sof
 
 [`doc/65816.md`](doc/65816.md) describes calls, registers, assembler functions, interrupts and the limits. [`CHANGES-TURBO65.md`](CHANGES-TURBO65.md) lists all differences from cc65, including errors of cc65 that we repaired. The documentation of cc65 is in `doc`, its own readme is [`README-cc65.md`](README-cc65.md).
 
+For the 6502 and 65C02 with `--turbo`:
+
+- Functions are called as in cc65, so its libraries, the ready targets and your assembler files can be linked unchanged.
+- Say in your own assembler files what they do: with the line `; program-info: plain` at the top a file calls only the C functions that it names, and not in an interrupt. Without it the compiler must expect the worst. A start-up file of your own that calls `_main` and has no such line makes the program about 25 % slower.
+- No program made with `--turbo` has run on a real computer yet, only in simulators. For the C64, C128 and others we checked only that programs can be linked.
+
 ## How it is tested
 
 - cc65's own test suite, compiled for the 65816. 12 of its 402 programs use things that are not supported there.
@@ -112,7 +141,7 @@ Tests are no proof: earlier versions had passed many of them and still had error
 ## Plans
 
 1. Run on a real W65C816S.
-2. A new code generator for the 65C02 and the 6502.
+2. Make the new code generator the normal one for the 65C02 and the 6502, when it has run on real computers.
 3. The benchmark as a separate repository, so that anyone can repeat it.
 4. Packages to download, and a guide for adding a target.
 

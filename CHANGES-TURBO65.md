@@ -6,7 +6,8 @@ Turbo65 was made with the help of AI.
 ## New
 
 - **A code generator for the 65816** (`src/cc65/n816*.c`). `cc65 --cpu 65816` made code for the 65C02 before; now it makes 16-bit code for the native mode. For the old behaviour use `--cpu 65C02`.
-- **cl65 compiles a whole program at once** for the 65816. New options: `--small`, `--fast` (for all CPUs), `--zp-frame`, `--no-whole-program`, `--target-lib`.
+- **A code generator for the 65C02 and the 6502** (`src/cc65/n8sel.c` and the parts of the 65816 that don't depend on the CPU), switched on with `--turbo` of cc65 and cl65. Its routines are the modules `n8b*` of the target's library.
+- **cl65 compiles a whole program at once** for the 65816, and for the 65C02 and the 6502 with `--turbo`. New options: `--small`, `--fast` (for all CPUs), `--zp-frame`, `--no-whole-program`, `--target-lib`.
 - **sim816**, a simulator for the 65816, and the target `sim816`.
 - **n816.lib**, the runtime of the 16-bit code.
 - **small.lib**: shorter and slower multiplications and divisions for all CPUs. `cl65 --small` links it in front of the other libraries; with `ld65`, name it first in a group: `--start-group small.lib n816.lib sim816.lib --end-group`.
@@ -49,4 +50,4 @@ These are the issues 3035, 3040, 3074, 3077, 3080, 3081, 3082, 3083, 3086 and 30
 
 ## Code for the 6502 and the 65C02
 
-It is almost the same as that of cc65, apart from the repairs. In our benchmark, size and speed differ by about 1 % from the master branch of cc65.
+Without `--turbo` it is almost the same as that of cc65, apart from the repairs. In our benchmark, size and speed differ by about 1 % from the master branch of cc65.

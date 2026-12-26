@@ -142,6 +142,7 @@ static void Usage (void)
             "  --standard std\t\tLanguage standard (c89, c99, cc65)\n"
             "  --static-locals\t\tMake local variables static\n"
             "  --target sys\t\t\tSet the target system\n"
+            "  --turbo\t\t\tThe new code generator for the 6502 and 65C02\n"
             "  --verbose\t\t\tIncrease verbosity\n"
             "  --version\t\t\tPrint the compiler version number\n"
             "  --warnings-as-errors\t\tTreat warnings as errors\n"

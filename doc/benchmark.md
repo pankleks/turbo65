@@ -37,3 +37,17 @@ In the README, speed is relative to the first cc65 column and size to the second
 - In tcc816 `long` has 16 bits, so its programs use `long long`. Three programs don't compile with it. Two have a wrong result with vbcc.
 - Calypsi and the tools of WDC were not measured. We know nothing about their code.
 - No measurement was made on a real W65C816S.
+
+## 6502 and 65C02
+
+The same programs, and the same settings of cc65 to compare with. No measurement was made on a real computer.
+
+| Compiler | Version | Settings in the README |
+|---|---|---|
+| Turbo65 | preview, 26 December 2026 | `--turbo` with `--small`, `-O`, `--fast`; 80 bytes of zero page for variables |
+| Oscar64 | commit 9408778 | `-O3 -xz -OM` (fastest), `-Os` |
+| LLVM-MOS | as above | `-O3`, `-Oz` |
+| vbcc | as above, target 6502 | `-O3 -speed -force-statics` |
+
+- With `-O3 -xz -OM`, five programs give a wrong result with Oscar64 or don't come to an end: `actors`, `fannkuch`, `sort`, `sprites`, `tree`. Its means are those of the other 21, the means of Turbo65 are those of all 26. For the same 21 programs Turbo65 `-O` needs 0.32 of the time of cc65, Oscar64 0.29.
+- With 200 bytes of zero page for variables the results are the same as with 80.

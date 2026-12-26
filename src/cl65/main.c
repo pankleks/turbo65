@@ -1379,7 +1379,7 @@ static void Usage (void)
             "  --module-id id\t\tSpecify a module ID for the linker\n"
             "  --no-target-lib\t\tDon't link the target library\n"
             "  --no-utf8\t\t\tDisable use of UTF-8 in diagnostics\n"
-            "  --no-whole-program\t\t65816: Compile each C file on its own\n"
+            "  --no-whole-program\t\t65816, --turbo: Compile each C file on its own\n"
             "  --o65-model model\t\tOverride the o65 model\n"
             "  --obj file\t\t\tLink this object file\n"
             "  --obj-path path\t\tSpecify an object file search path\n"
@@ -1395,12 +1395,13 @@ static void Usage (void)
             "  --target sys\t\t\tSet the target system\n"
             "  --target-lib name\t\tUse this library instead of the target's one\n"
             "  --version\t\t\tPrint the version number\n"
+            "  --turbo\t\t\t6502, 65C02: The new code generator\n"
             "  --verbose\t\t\tVerbose mode\n"
             "  --warn-align-waste\t\tPrint bytes \"wasted\" for alignment\n"
             "  --warnings-as-errors\t\tTreat warnings as errors\n"
             "  --zeropage-label name\t\tDefine and export a ZEROPAGE segment label\n"
             "  --zeropage-name seg\t\tSet the name of the ZEROPAGE segment\n"
-            "  --zp-frame n\t\t\t65816: Zero page for variables (default 80 bytes)\n",
+            "  --zp-frame n\t\t\t65816, --turbo: Zero page for variables (default 80 bytes)\n",
             ProgName);
 }
 

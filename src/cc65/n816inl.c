@@ -396,6 +396,13 @@ void N8_Inline (void)
                 Name[0] = '_';
                 strcpy (Name + 1, F->Name);
                 if (Uses (N8_Sym (Name), &Calls) == 0 && Calls == 0) {
+                    DeclAttr* A = xmalloc (sizeof (*A));        /* (no warning: the program does use it) */
+                    memset (A, 0, sizeof (*A));
+                    A->AttrType = atUnused;
+                    if (F->Func->Attr == 0) {
+                        F->Func->Attr = NewCollection ();
+                    }
+                    CollAppend (F->Func->Attr, A);
                     F->Func->Flags &= ~SC_REF;
                     Change = 1;
                 }

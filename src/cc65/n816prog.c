@@ -7,7 +7,7 @@
 **                                         the arguments, e.g. 2,1u,4 (or -); zp, ram: bytes it wants for variables and for arrays
 **   C name sizes                          it calls that function with such arguments (F, C, I: of the last F)
 **   I                                     it calls through a pointer
-**   T name                                the function's address is used in this C file
+**   T name                                the address of this function or number is used in this C file
 **   V name m x, W name m x                one vote for the sizes of the registers at its entry, at its return
 **   H name (or *)                         it is given to on_tick: runs in the interrupt
 **   A file                                an assembly file. After it: D name  defines, R name  refers to, I  jumps through a pointer,
@@ -32,12 +32,14 @@
 /* cc65 */
 #include "asmlabel.h"
 #include "codeseg.h"
+#include "datatype.h"
 #include "error.h"
 #include "global.h"
 #include "n816.h"
 #include "output.h"
 #include "segments.h"
 #include "symentry.h"
+#include "symtab.h"
 
 const char* N8_ProgIn = 0;
 const char* N8_ProgOut = 0;
@@ -327,6 +329,23 @@ static char* Word (char** Line)
 
 typedef struct { char Kind; char* File; char* Name; char* Sizes; int N, X; } Ref;
 
+static char** Escaped;                  /* names of data whose addresses are used, or that assembly files know */
+static int EscapedCount, EscapedMax;
+
+static void AddEscaped (const char* Name)
+{
+    if (EscapedCount == EscapedMax) {
+        EscapedMax = EscapedMax ? 2 * EscapedMax : 256;
+        Escaped = xrealloc (Escaped, EscapedMax * sizeof (char*));
+    }
+    Escaped[EscapedCount++] = xstrdup (Name);
+}
+
+static int ByName (const void* A, const void* B)
+{
+    return strcmp (*(char* const*) A, *(char* const*) B);
+}
+
 static void Load (void)
 {
     static char Buf[2000];
@@ -408,7 +427,7 @@ static void Load (void)
                 }
                 break;
             case 'T':
-                if (To >= 0) { P[To].Taken = 1; }
+                if (To >= 0) { P[To].Taken = 1; } else { AddEscaped (R[I].Name); }
                 break;
             case 'V': case 'W':
                 if (To >= 0) {
@@ -431,6 +450,9 @@ static void Load (void)
                     AddCall (&P[R[I].N], To);
                     P[To].Asm = 1;
                 }
+                if (To < 0) {
+                    AddEscaped (R[I].Name);
+                }
                 break;
         }
     }
@@ -444,6 +466,10 @@ static void Load (void)
             }
         }
     }
+    for (I = 0; I < DefCount; ++I) {
+        AddEscaped (Defs[I].Name);
+    }
+    qsort (Escaped, EscapedCount, sizeof (char*), ByName);
     Stack = xmalloc ((PCount + 1) * sizeof (int));
     for (I = 0; I < PCount; ++I) {
         if (P[I].Mark == 0) {
@@ -657,6 +683,87 @@ static void PutSizes (const Fn* F)
         }
         fprintf (Info, I < N ? "," : "");
     }
+}
+
+static void NoteEscape (const Node* N, int Direct)
+/* Addresses of numbers and pointers that are used for more than reading and writing them */
+{
+    if (N == 0) {
+        return;
+    }
+    if (N->Op == N_ADDR) {
+        if ((!Direct || N->V < 0 || N->V >= N->S->Size) && !N->S->Frame) {
+            N->S->Alone = 0;
+        }
+        return;
+    }
+    NoteEscape (N->A, N->Op == N_LOAD);
+    NoteEscape (N->B, 0);
+}
+
+static void MayBeAlone (Sym8* S)
+{
+    const SymEntry* E = S->Name[0] == '_' && S->Fn == 0 ? FindGlobalSym (S->Name + 1) : 0;
+    if (E == 0 || S->Func || S->Taken || (S->Size != 1 && S->Size != 2 && S->Size != 4) || IsTypeArray (E->Type) || IsClassStruct (E->Type)) {
+        return;
+    }
+    S->Alone = 1;
+}
+
+static void NotInOthers (Sym8* S)
+/* What the other files say */
+{
+    const char* Name = S->Name + 1;
+    if (S->Alone && (FindGlobalSym (Name)->Flags & SC_STORAGEMASK) != SC_STATIC) {
+        S->Alone = N8_ProgIn && bsearch (&Name, Escaped, EscapedCount, sizeof (char*), ByName) == 0;
+    }
+}
+
+static void NamesInAsm (Sym8* S)
+/* .. those that inline assembly code names */
+{
+    const Fn* F;
+    int I;
+    for (F = N8_Fns; S->Alone && F; F = F->Next) {
+        for (I = 0; F->HasAsm && I < F->StCount; ++I) {
+            if (F->St[I]->Op == S_ASM && strstr (F->St[I]->Text, S->Name)) {
+                S->Alone = 0;
+            }
+        }
+    }
+}
+
+static void PutEscape (Sym8* S)
+{
+    if (S->Name[0] == '_' && S->Fn == 0 && !S->Func && !S->Alone && (S->Size == 1 || S->Size == 2 || S->Size == 4)) {
+        fprintf (Info, "T %s\n", S->Name + 1);
+    }
+}
+
+static void Alone (void)
+/* Which data can only be changed by its name? All functions of the file are built */
+{
+    const Fn* F;
+    int I, J;
+    N8_EachSym (MayBeAlone);
+    for (F = N8_Fns; F; F = F->Next) {
+        for (I = 0; I < F->StCount; ++I) {
+            const Stmt* S = F->St[I];
+            NoteEscape (S->A, S->Op == S_STORE);
+            NoteEscape (S->B, 0);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                NoteEscape (S->Arg[J], 0);
+            }
+        }
+    }
+    N8_EachSym (NamesInAsm);
+    if (Info) {
+        N8_EachSym (PutEscape);
+    }
+    if (N8_ProgIn) {
+        Load ();
+    }
+    N8_EachSym (NotInOthers);
 }
 
 static void PutTaken (const Node* N)
@@ -913,6 +1020,7 @@ void N8_Finish (void)
             N8_Build (F);
         }
     }
+    Alone ();
     if (IS_Get (&Optimize)) {
         N8_Inline ();
     }

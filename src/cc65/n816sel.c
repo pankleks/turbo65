@@ -34,6 +34,7 @@ typedef struct { Reg A, X, Y; } State;
 static State Now;
 static int Flags;                       /* N and Z are those of A: 0 = no, 1 = of its low byte (or all), 2 = of all */
 static int FlagsVar, FlagsAt;           /* Z is that of a variable (1 + its number), if no instruction came since */
+static int LoopDepth;                   /* of the statement in work */
 static int Failed;                      /* too few places for temporary values */
 static int XBusy, YBusy;                /* X, Y holds an address that is needed */
 static int Keep[3];                     /* A, X, Y: 1 + the variable living there that this statement or a later one reads */
@@ -2784,6 +2785,76 @@ static void Return (Node* V)
     }
 }
 
+typedef struct { Node* N; int Size, Off; } Piece;
+
+static int PushAtOnce (Stmt* S, int N, int* Bytes)
+/* Two or more arguments for the C stack: room for all of them, and each is written to its place with X = c_sp. 0: not here */
+{
+    Piece P[16];
+    int I, Count = 0, Volatile = 0;
+    Node* SP;
+    if (N > 8 || Reserved (&Now.A) || (Reserved (&Now.X) && Reserved (&Now.Y))) {
+        return 0;
+    }
+    for (I = 0; I < N; ++I) {
+        Node* A = S->Arg[I];
+        Node* B = I + 1 < N ? S->Arg[I + 1] : 0;
+        Volatile += N8_HasLoad (A, 1);
+        if (A->Size == 1 && B && B->Size == 1 && A->Op == N_CONST && (B->Op == N_CONST || A->V == 0)) {
+            A = B->Op == N_CONST ? N8_Const (A->V << 8 | (B->V & 0xFF), 2) : N8_Simplify (N8_Ext (B, 2, 1));      /* two chars are one int */
+            ++I;
+        }
+        P[Count].N = A;
+        P[Count++].Size = A->Size;
+        *Bytes += A->Size;
+    }
+    if (Count + (P[0].Size == 4) < 2 || Volatile > 1) {
+        *Bytes = 0;
+        return 0;
+    }
+    SP = N8_Node (N_LOAD, 2, N8_Addr (N8_Sym ("c_sp"), 0), 0);
+    SP->A->S->Alone = SP->A->S->Zp = 1;
+    if (LoopDepth == 0 && *Bytes <= 8) {
+        static const char* const Room[] = { "n8room2", "n8room3", "n8room4", "n8room5", "n8room6", "n8room7", "n8room8" };
+        if (Reserved (&Now.X)) {
+            Failed = 1;
+        }
+        Call (Room[*Bytes - 2]);
+        Lose (&Now.X);
+        AddTree (&Now.X, SP, 2);
+    } else {
+        Opnd O = AddrOpnd (SP->A);
+        EvalA (SP, 2);
+        Op0 (I_SEC, 0, 0);
+        Imm (I_SBC, *Bytes, 2);
+        OpO (I_STA, &O, 2);
+        Drop (&Now.X, -1, SP->A, 2, 0);
+    }
+    Drop (&Now.Y, -1, SP->A, 2, 0);
+    SetA (SP, 2);
+    Pushed = *Bytes;
+    /* the lowest address first: a char is written with 16 bits, what lies above it comes later */
+    for (I = Count - 1, N = 0; I >= 0; --I) {
+        int K, Old = TempUsed;
+        Node* A = P[I].Size == 4 ? LongOperand (P[I].N) : P[I].N;
+        if (I == Count - 1) {
+            Index (SP, 2);
+        }
+        for (K = 0; K < P[I].Size; K += 2) {
+            Opnd O;
+            int M = P[I].Size == 1 && I == 0 ? 1 : 2;
+            memset (&O, 0, sizeof (O));
+            EvalA (P[I].Size != 4 ? A : K ? LongHigh (A) : LongLow (A), P[I].Size == 1 ? 1 : 2);
+            O.Mode = Index (SP, 2);
+            O.V = N + K;
+            OpO (I_STA, &O, M);
+        }
+        TempUsed = Old;
+        N += P[I].Size;
+    }
+    return 1;
+}
+
 static void CallFn (Stmt* S)
 {
     int I;
@@ -2820,7 +2891,7 @@ static void CallFn (Stmt* S)
             EvalA (S->A, 2);
             OpO (I_STA, &Vec, 2);
         }
-        for (I = 0; I < N; ++I) {
+        for (I = PushAtOnce (S, N, &Bytes) ? N : 0; I < N; ++I) {
             Node* A = S->Arg[I];
             Node* B = I + 1 < N ? S->Arg[I + 1] : 0;
             if (A->Size == 1 && B && B->Size == 1 && A->Op == N_CONST && (B->Op == N_CONST || A->V == 0)) {
@@ -3358,9 +3429,13 @@ int N8_Select (Fn* Func, int Bytes)
         }
     }
     SetVars (0);
-    for (I = 0; I < F->StCount && !Failed; ++I) {
+    for (I = J = 0; I < F->StCount && !Failed; ++I) {
         Stmt* S = F->St[I];
         TempUsed = 0;
+        while (J + 1 < N8_BlockCount && I >= N8_Blocks[J].End) {
+            ++J;
+        }
+        LoopDepth = J < N8_BlockCount ? N8_Blocks[J].Depth : 0;
         KeepVars (I);
         switch (S->Op) {
             case S_LABEL: {

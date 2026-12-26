@@ -326,6 +326,17 @@ Sym8* N8_Sym (const char* Name)
     return FindLabel (Name, 0);
 }
 
+void N8_EachSym (void (*Do) (Sym8* S))
+{
+    int H;
+    Sym8* S;
+    for (H = 0; H < HASH; ++H) {
+        for (S = Table[H]; S; S = S->Next) {
+            Do (S);
+        }
+    }
+}
+
 Sym8* N8_DataSym (Fn* Of, unsigned Label)
 /* Of: 0 = the function that is being parsed */
 {

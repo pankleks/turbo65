@@ -174,6 +174,9 @@ int N8_MayAlias (const Node* L, int LSize, const Node* S, int SSize)
     if (XSym && YSym && X.Base->S != Y.Base->S) {
         return 0;
     }
+    if (XSym != YSym && (XSym ? X.Base->S : Y.Base->S)->Alone) {
+        return 0;
+    }
     if ((XSym && X.Base->S->Frame && !X.Base->S->Taken && !YSym) || (YSym && Y.Base->S->Frame && !Y.Base->S->Taken && !XSym)) {
         return 0;
     }

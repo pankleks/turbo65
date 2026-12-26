@@ -84,6 +84,7 @@ struct Sym8 {
     unsigned char   Zp;                 /* in the zero page (#pragma zpsym) */
     unsigned char   Func;               /* a function */
     unsigned char   Own;                /* a static variable that only one function can name. 2: Promote () looks at it */
+    unsigned char   Alone;              /* a static number or pointer whose address no one uses: no store through a pointer changes it */
     unsigned char   Taken;              /* its address is used for more than a direct access */
     unsigned char   Active;             /* n816rec.c: its block has begun and not ended */
     unsigned char   OnStack;            /* frame: on the C stack, else in memory of its own (Loc) */
@@ -250,6 +251,7 @@ extern Fn* N8_Fns;
 
 /* n816rec.c */
 Sym8* N8_Sym (const char* Name);
+void  N8_EachSym (void (*Do) (Sym8* S));
 Sym8* N8_DataSym (struct Fn* F, unsigned Label);        /* a label in a function's data */
 Node* N8_Node (nop_t Op, int Size, Node* A, Node* B);
 Node* N8_Const (long V, int Size);

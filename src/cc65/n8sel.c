@@ -214,10 +214,13 @@ typedef struct {
     int N;
     int Var;                            /* 1 + the variable whose lowest byte lives in the register, if its value is there now */
 } Reg;
+#define MEMOS           3
 typedef struct {
     Reg R[3];                           /* REG_A, REG_X, REG_Y */
     int Flag;                           /* N and Z are those of: 1 + register, 0 = not known */
     Node* FlagT;                        /* .. or of this byte */
+    struct { Node* From; int R; } Memo[MEMOS];          /* pointers in temporary bytes: worth to be used again */
+    int             MemoN;
 } State;
 static State Now;
 static int Failed;                      /* too few places for temporary values: the line where it was found */
@@ -306,9 +309,21 @@ static int UsesLane (const Node* N, int R, int64_t K)
     return UsesLane (N->A, R, K) || UsesLane (N->B, R, K);
 }
 
+static void DropMemo (int I)
+{
+    for (--Now.MemoN; I < Now.MemoN; ++I) {
+        Now.Memo[I] = Now.Memo[I + 1];
+    }
+}
+
 static void KillLane (int R, int64_t K)
 {
     int I, J;
+    for (I = Now.MemoN - 1; I >= 0; --I) {
+        if (Now.Memo[I].R == R || UsesLane (Now.Memo[I].From, R, K)) {
+            DropMemo (I);
+        }
+    }
     for (J = 0; J < 3; ++J) {
         Reg* G = &Now.R[J];
         int N = 0;
@@ -331,6 +346,11 @@ static void KillMem (const Node* Addr, int Size)
 /* Addr = 0: all memory */
 {
     int I, J;
+    for (I = Now.MemoN - 1; I >= 0; --I) {
+        if (N8_Reads (Now.Memo[I].From, Addr, Size)) {
+            DropMemo (I);
+        }
+    }
     for (J = 0; J < 3; ++J) {
         Reg* G = &Now.R[J];
         int N = 0;
@@ -372,6 +392,14 @@ static void Meet (State* A, const State* B)
         }
         X->N = N;
     }
+    for (I = K = 0; I < A->MemoN; ++I) {
+        for (J = 0; J < B->MemoN && (A->Memo[I].R != B->Memo[J].R || !N8_SameTree (A->Memo[I].From, B->Memo[J].From)); ++J) {
+        }
+        if (J < B->MemoN) {
+            A->Memo[K++] = A->Memo[I];
+        }
+    }
+    A->MemoN = K;
     A->Flag = 0;
     A->FlagT = 0;
 }
@@ -507,6 +535,7 @@ static void Call (const char* Name)
 /* A routine of the library */
 {
     Emit (I_JSR, AM_MEM)->Sym = Name;
+    Now.MemoN = 0;
 }
 
 /*****************************************************************************/
@@ -595,13 +624,39 @@ static Node* StackPointer (void)
     return Mk (N_LOAD, 2, AddrNode (S, 0), 0);
 }
 
+static int MemoBits (int I)
+/* The bytes of the pointer, as in TempUsed */
+{
+    int L = F->V[Now.Memo[I].R].Loc - LOC_SCRATCH - SCRATCH_VARS;
+    return L >= 0 && L < SCRATCH_SIZE - SCRATCH_VARS ? 3 << L : 0;
+}
+
+static void NewOwner (int R)
+/* What was known of its place is gone */
+{
+    int I, J;
+    for (J = 0; J < F->VCount; ++J) {
+        if (J != R && F->V[J].Temp && F->V[J].Loc >= 0 && F->V[J].Loc < F->V[R].Loc + F->V[R].Size && F->V[R].Loc < F->V[J].Loc + F->V[J].Size) {
+            for (I = 0; I < F->V[J].Size; ++I) {
+                KillLane (J, I);
+            }
+            F->V[J].Loc = -1;
+        }
+    }
+}
+
 static Node* Temp (int Size)
 /* New bytes of the scratch bytes for temporary values. (Free them with TempUsed = the old one.) */
 {
     int I, J, R = N8_NewReg (F, Size);
-    int Bits = (1 << Size) - 1;
-    for (I = SCRATCH_SIZE - SCRATCH_VARS - Size; I >= 0; --I) {
-        if ((TempUsed & (Bits << I)) == 0) {
+    int Bits = (1 << Size) - 1, Old = 0;
+    for (J = 0; J < Now.MemoN; ++J) {
+        Old |= MemoBits (J);
+    }
+    for (J = 0; J < 2; ++J, Old = 0) {                  /* (pointers that may be of use once more go last) */
+        for (I = SCRATCH_SIZE - SCRATCH_VARS - Size; I >= 0 && ((TempUsed | Old) & (Bits << I)) != 0; --I) {
+        }
+        if (I >= 0) {
             break;
         }
     }
@@ -614,15 +669,7 @@ static Node* Temp (int Size)
     F->V[R].Bytes = Size;
     F->V[R].Min = Size == 4 ? -INT64_C (2147483647) - 1 : -INT64_C (32768);
     F->V[R].Max = Size == 4 ? INT64_C (2147483647) : INT64_C (32767);
-    /* (what was known of this place is gone) */
-    for (J = 0; J < F->VCount - 1; ++J) {
-        if (F->V[J].Temp && F->V[J].Loc >= 0 && F->V[J].Loc < F->V[R].Loc + Size && F->V[R].Loc < F->V[J].Loc + F->V[J].Size) {
-            for (I = 0; I < F->V[J].Size; ++I) {
-                KillLane (J, I);
-            }
-            F->V[J].Loc = -1;
-        }
-    }
+    NewOwner (R);
     F->V[R].Temp = 1;
     return RegNode (R);
 }
@@ -866,6 +913,22 @@ static Node* IndexByte (Node* T, long* Max)
     return Min >= 0 && *Max <= 255 ? Lane (T, 0) : 0;
 }
 
+static Node* SmallIndex (Node* T, int64_t* Off)
+/* .. or if it can be made one by a number that the address takes back: -3 to 5, a signed char */
+{
+    int64_t Min, Max;
+    Node* L = IndexByte (T, &Max);
+    if (L) {
+        return L;
+    }
+    N8_Range (T, &Min, &Max);
+    if (Min >= 0 || Max - Min > 255 || Max < 0 || (L = Lane (T, 0)) == 0) {
+        return 0;
+    }
+    *Off += Min;
+    return Min == -128 ? Bin (N_XOR, L, Num (0x80, 1)) : Bin (N_ADD, L, Num (-Min, 1));
+}
+
 static int ZpPointer (const Node* T, Opnd* O)
 /* A pointer that is in the zero page */
 {
@@ -925,7 +988,7 @@ static int Decode (Node* A, int Size, Opnd* O)
         return 1;
     }
     if (U.N == 1 && (U.S || (U.V & 0xFFFF) >= 0x200)) {         /* static, with an index */
-        Node* T = IndexByte (U.T[0], &Max);
+        Node* T = U.S ? SmallIndex (U.T[0], &U.V) : IndexByte (U.T[0], &Max);
         if (T == 0 || !IndexReady (T, 1)) {
             return 0;
         }
@@ -1051,7 +1114,24 @@ static Node* PointerTo (Node* T)
             return Cache[I].To;
         }
     }
-    P = WideTemp (T, 2);
+    for (I = 0, P = 0; I < Now.MemoN; ++I) {
+        int Bits = MemoBits (I);
+        if (Bits && (TempUsed & Bits) == 0 && N8_SameTree (Now.Memo[I].From, T)) {
+            TempUsed |= Bits;
+            P = RegNode (Now.Memo[I].R);
+            break;
+        }
+    }
+    if (P == 0) {
+        P = WideTemp (T, 2);
+        if (!Failed && !N8_HasLoad (T, 1)) {
+            if (Now.MemoN == MEMOS) {
+                DropMemo (0);
+            }
+            Now.Memo[Now.MemoN].From = T;
+            Now.Memo[Now.MemoN++].R = P->R;
+        }
+    }
     if (CacheCount < 4) {
         Cache[CacheCount].From = T;
         Cache[CacheCount++].To = P;
@@ -1090,7 +1170,8 @@ static Node* ReadyAddr (Node* A, int Size)
     if (U.TooMany) {
         return PointerTo (A);
     }
-    if (U.N == 1 && (U.S || (U.V & 0xFFFF) >= 0x200) && (T = IndexByte (U.T[0], &Max)) != 0) {
+    if (U.N == 1 && (U.S || (U.V & 0xFFFF) >= 0x200) &&
+        (T = U.S ? SmallIndex (U.T[0], &U.V) : IndexByte (U.T[0], &Max)) != 0) {
         T = ReadyIndex (T, 1);
         return Mk (N_ADD, 2, AsWord (T), U.S ? AddrNode (U.S, U.V) : Num (U.V, 2));
     }
@@ -3235,8 +3316,9 @@ static void LoadAX (Node* N, int Size)
             Pin[REG_X] = 1;
         }
         EvalA (L[0]);
-        Pin[REG_X] = Old;
+        Pin[REG_X] = 0;                                         /* (an index of the low byte has done its work) */
         LoadIndex (REG_X, L[1]);
+        Pin[REG_X] = Old;
         return;
     }
     EvalA (L[1]);
@@ -3306,6 +3388,7 @@ static Node* Fixed (int Loc, int Size)
     F->V[R].Loc = Loc;
     F->V[R].Bytes = Size;
     F->V[R].Temp = 1;
+    NewOwner (R);
     return RegNode (R);
 }
 

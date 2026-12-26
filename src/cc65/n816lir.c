@@ -1464,11 +1464,57 @@ static int Cycles (const Ins* I)
     return N + 2 * M16 + (Modify ? 4 + 2 * M16 : 0);
 }
 
+#define ALWAYS          64
+
+static void HowOften (const unsigned char* D, unsigned char* P)
+/* How often is each instruction reached when its loop (D: the depth) goes round once? In 1/64. An IF goes both ways alike, and
+** one that leaves the loop is seldom true. */
+{
+    int I, Cur = ALWAYS, Last = ALWAYS, Entry[6];
+    int* In = xmalloc ((F->ICount + 1) * sizeof (int));
+    memset (In, 0, (F->ICount + 1) * sizeof (int));
+    for (I = 0; I < 6; ++I) {
+        Entry[I] = ALWAYS;
+    }
+    for (I = 0; I < F->ICount; ++I) {
+        const Ins* K = &F->I[I];
+        int Before = I ? D[I - 1] : 0, J;
+        if (D[I] < Before) {
+            Cur = Cur ? Entry[Before] : 0;                              /* the end of a loop */
+        }
+        if (K->Op == I_LABEL) {
+            Cur += In[I];
+            if (Cur > ALWAYS) { Cur = ALWAYS; }
+            if (Cur == 0) { Cur = Last; }                               /* only reached from below: a loop with its test at the end */
+        }
+        for (J = Before + 1; J <= D[I]; ++J) {
+            Entry[J] = Cur;
+        }
+        P[I] = Cur > 2 ? Cur : 2;
+        if (Cur) { Last = Cur; }
+        if (IsBranch (K) || K->Op == I_ADDR) {
+            J = LabelPos[K->L & 0xFFFF];
+            if (J > I && D[J] < D[I]) {
+                if (In[J] < Entry[D[I]]) { In[J] = Entry[D[I]]; }
+            } else if (J > I) {
+                int Part = K->Op == I_BRA ? Cur : K->Op == I_ADDR ? Last / 4 : Cur / 2;
+                In[J] += Part;
+                Cur -= K->Op == I_ADDR ? 0 : Part;
+            }
+        }
+        if (IsEnd (K)) {
+            Cur = 0;
+        }
+    }
+    xfree (In);
+}
+
 long N8_Cost (const Fn* Fu, int Size)
 /* Size and speed as one number: a loop runs eight times, a byte costs as much as two cycles in a loop */
 {
     int I, J;
     long Sum = 0;
+    unsigned char* P = xmalloc (Fu->ICount + 1);
     unsigned char* D = xmalloc (Fu->ICount + 1);
     F = (Fn*) Fu;
     memset (D, 0, Fu->ICount + 1);
@@ -1482,11 +1528,13 @@ long N8_Cost (const Fn* Fu, int Size)
             }
         }
     }
+    HowOften (D, P);
     for (I = 0; I < F->ICount; ++I) {
-        Sum += (long) Cycles (&F->I[I]) << (3 * D[I]);
+        Sum += (long) Cycles (&F->I[I]) * P[I] << (3 * D[I]);
     }
     xfree (D);
-    return Sum + 32L * Size;
+    xfree (P);
+    return Sum / ALWAYS + 3L * Size;
 }
 
 /*****************************************************************************/

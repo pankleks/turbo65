@@ -914,6 +914,58 @@ static int TryReg (Fn* F, int V, Result* Best)
     return At != Old;
 }
 
+static int Exchange (Fn* F, int V, Result* Best)
+/* A variable that found its register taken: is it better if it gets X or Y, and those that are there go to the other one, or to memory? */
+{
+    typedef struct { unsigned char Reg, Stay; } Place;
+    int P, I, Move, Regs = F->VCount, Done = 0;
+    Place* Old = xmalloc (Regs * sizeof (Place));
+    for (P = REG_X; P <= REG_Y && !Done; ++P) {
+        if (F->V[V].Reg || N8_Candidate (F, V, P)) {
+            continue;
+        }
+        for (I = 0; I < Regs; ++I) {
+            Old[I].Reg = F->V[I].Reg;
+            Old[I].Stay = F->V[I].Stay;
+        }
+        for (Move = 1; Move >= 0 && Work > 0 && !Done; --Move) {
+            long Cost = Best->Cost;
+            int Moved = 0;
+            for (I = 0; I < Regs; ++I) {
+                if (Old[I].Reg == P + 1) {
+                    F->V[I].Reg = 0;
+                }
+            }
+            if (N8_Candidate (F, V, P)) {
+                F->V[V].Reg = P + 1;
+                F->V[V].Stay = 0;
+                for (I = 0; I < Regs; ++I) {
+                    if (Old[I].Reg == P + 1) {
+                        if (N8_Candidate (F, I, P)) {
+                            F->V[I].Reg = P + 1;
+                        } else if (Move && N8_Candidate (F, I, REG_X + REG_Y - P)) {
+                            F->V[I].Reg = REG_X + REG_Y - P + 1;
+                            Moved = 1;
+                        }
+                    }
+                }
+                if (Moved || !Move) {
+                    N8_Places (F);
+                    Try (F, Best, 1);
+                    Work -= 2 * F->ICount;
+                    Done = Best->Cost < Cost;
+                }
+            }
+            for (I = 0; I < Regs && !Done; ++I) {
+                F->V[I].Reg = Old[I].Reg;
+                F->V[I].Stay = Old[I].Stay;
+            }
+        }
+    }
+    xfree (Old);
+    return Done;
+}
+
 static void Registers (Fn* F, Result* Best)
 /* Variables that live in A, X or Y all the time: each place is tried, one variable after the other, the best one stays */
 {
@@ -946,6 +998,9 @@ static void Registers (Fn* F, Result* Best)
         for (I = 0; I < Regs; ++I) {
             if (F->V[I].Reg || F->V[I].Twin) {
                 Change |= TryReg (F, I, &Now);
+            }
+            if (F->V[I].Weight && !F->V[I].Reg) {
+                Change |= Exchange (F, I, &Now);
             }
         }
         if (!Change) {

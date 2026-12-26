@@ -899,9 +899,9 @@ def run_gcc(parts, d, strict=False):
 SLOW = True       # give long programs more time
 
 def config(cc, target):
-    """the target's .cfg with memory for arrays at both ends"""
+    """the target's .cfg (8 bits: the program ends below IO) with memory for arrays at both ends"""
     c = open(cc + '/cfg/%s.cfg' % target).read()
-    c = c.replace('start = $0200, size = $FFC0 - $0200 - __STACKSIZE__;', 'start = $0400, size = $FDC0 - $0400 - __STACKSIZE__;\n    LOW: file = "", start = $0200, size = $0200;\n    HIGH: file = "", start = $FDC0, size = $0200;')
+    c = c.replace('start = $0200, size = $FFC0 - $0200 - __STACKSIZE__;', 'start = $0400, size = %s - $0400 - __STACKSIZE__;\n    LOW: file = "", start = $0200, size = $0200;\n    HIGH: file = "", start = $FDC0, size = $0200;' % ('$FDC0' if target == 'sim816' else '$D080'))
     return c.replace('FEATURES {', 'SEGMENTS {\n    LOW: load = LOW, type = bss, optional = yes;\n    HIGH: load = HIGH, type = bss, optional = yes;\n}\nFEATURES {')
 
 def run_cc(parts, d, cc, cpu, opts, tag, gen):
@@ -921,7 +921,7 @@ def run_cc(parts, d, cc, cpu, opts, tag, gen):
         if gen.odd: look += ['--irq-random', str(gen.irqs)]
     sim = os.path.join(ROOT, 'bin', sim)
     r, o = sh([sim, '-x', '400000000', *look, tag], d)
-    if SLOW and is_long(r, o): r, o = sh([sim, '-x', '5000000000', *look, tag], d, 300)       # a long program or an endless loop?
+    if SLOW and is_long(r, o): r, o = sh([sim, '-x', '5000000000' if cpu == '65816' else '60000000000', *look, tag], d, 300)       # a long program or an endless loop?
     if more and r == 0:
         m = volcheck(gen, open(d + '/want.vlog').read().splitlines(), open('%s/%s.vlog' % (d, tag)).read().splitlines(), lbl, 2 if cpu == '65816' else 1)
         if m: return m.encode()

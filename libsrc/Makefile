@@ -149,18 +149,23 @@ endef # ZIP_recipe
 zip:
 	$(foreach dir,$(OUTPUTDIRS),$(ZIP_recipe))
 
-# What the 16-bit code of "cc65 --cpu 65816" needs, for any target: link ../lib/n816.lib before the target's library
+# What the 16-bit code of "cc65 --cpu 65816" needs, for any target: link ../lib/n816.lib before the target's library.
+# "cl65 --small" links ../lib/small.lib before both: shorter and slower multiplications and divisions, for any CPU.
 .PHONY: n816
-n816: ../lib/n816.lib
-N816OBJS := $(patsubst %.s,../libwrk/%.o,$(sort $(wildcard n816/*.s)))
+n816: ../lib/n816.lib ../lib/small.lib
 ../libwrk/n816/%.o: n816/%.s | ../lib
 	@$(call MKDIR,$(@D))
 	../bin/ca65 -I ../asminc -o $@ $<
-../lib/n816.lib: $(N816OBJS)
+../libwrk/small/%.o: small/%.s | ../lib
+	@$(call MKDIR,$(@D))
+	../bin/ca65 -I ../asminc -o $@ $<
+../lib/n816.lib: $(patsubst %.s,../libwrk/%.o,$(sort $(wildcard n816/*.s)))
+../lib/small.lib: $(patsubst %.s,../libwrk/%.o,$(sort $(wildcard small/*.s)))
+../lib/n816.lib ../lib/small.lib:
 	@$(call RMDIR,$@)
 	../bin/ar65 a $@ $^
 
-$(TARGETS): | ../lib
+$(TARGETS): | ../lib ../lib/small.lib
 	@$(MAKE) $(PD) $@ $(PQ)
 
 # ../lib must be created globally before doing lib targets in parallel

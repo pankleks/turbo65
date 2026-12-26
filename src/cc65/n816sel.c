@@ -2337,11 +2337,13 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
                 /* a value that is in X or Y, or that LDX can load */
                 if (Holds (&Now.X, A, 2)) {
                     ImmIndex (I_CPX, 0, &Now.X);
+                    Flags = 0;
                     Branch (Op == N_EQ ? I_BEQ : I_BNE, L);
                     return;
                 }
                 if (Holds (&Now.Y, A, 2)) {
                     ImmIndex (I_CPY, 0, &Now.Y);
+                    Flags = 0;
                     Branch (Op == N_EQ ? I_BEQ : I_BNE, L);
                     return;
                 }

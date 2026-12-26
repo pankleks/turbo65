@@ -39,16 +39,22 @@ L1:     .repeat 2               ; Unroll this a bit to make it faster...
         ; memmove and blocks could be overlapping!
         ; {
 L2:                             ; assert Y = 0
-        ldx     ptr3            ; Get the low byte of n
-        beq     done            ; something to copy
-
-L3:     lda     (ptr1),Y        ; copy a byte
+        lda     ptr3            ; Get the low byte of n
+        lsr     a               ; In pairs of bytes
+        tax
+        bcc     L4
+        lda     (ptr1),Y        ; copy a single byte
         sta     (ptr2),Y
         iny
+        txa
+L4:     beq     done            ; something to copy
+L3:     .repeat 2
+        lda     (ptr1),Y        ; copy a byte
+        sta     (ptr2),Y
+        iny
+        .endrepeat
         dex
         bne     L3
-
-        ; }
 
 done:   jmp     popax           ; Pop ptr and return as result
 

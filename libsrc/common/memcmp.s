@@ -9,55 +9,38 @@
         .importzp       ptr1, ptr2, ptr3
 
 _memcmp:
-
-; Calculate a special count, and store it into ptr3. That is some overhead here,
-; but saves time in the compare loop
-
-        inx
+        sta     ptr3            ; Save count
         stx     ptr3+1
-        tax
-        inx
-        stx     ptr3            ; Save count with each byte incremented separately
-
-; Get the pointer parameters
-
         jsr     popax           ; Get p2
         sta     ptr2
         stx     ptr2+1
-        jsr     popptr1         ; Get p1
+        jsr     popptr1         ; Get p1, Y is 0 then
 
-; Loop initialization
+; Whole pages
 
-        ;ldy     #$00           ; Initialize pointer (Y=0 guaranteed by popptr1)
-        ldx     ptr3            ; Load inner counter byte into .X
+        ldx     ptr3+1
+        beq     Rest
+Page:   lda     (ptr1),y
+        cmp     (ptr2),y
+        bne     NotEqual
+        iny
+        bne     Page
+        inc     ptr1+1
+        inc     ptr2+1
+        dex
+        bne     Page
 
-; Head of compare loop: Test for the end condition
+; The rest
 
-Loop:   dex
-        beq     BumpHiCnt       ; Jump on end of inner count
-
-; Do the compare
-
+Rest:   ldx     ptr3
+        beq     Equal
 Comp:   lda     (ptr1),y
         cmp     (ptr2),y
-        bne     NotEqual        ; Jump if bytes not equal
-
-; Bump the pointers
-
-        iny                     ; Increment pointer
-        bne     Loop
-        inc     ptr1+1          ; Increment high bytes
-        inc     ptr2+1
-        bne     Loop            ; Branch always (pointer wrap is illegal)
-
-; Entry on inner loop end
-
-BumpHiCnt:
-        dec     ptr3+1
-        bne     Comp            ; Jump if not done
-        jmp     return0         ; Count is zero, areas are identical
-
-; Not equal, check which one is greater
+        bne     NotEqual
+        iny
+        dex
+        bne     Comp
+Equal:  jmp     return0         ; Count is zero, areas are identical
 
 NotEqual:
         bcs     Greater

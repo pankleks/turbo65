@@ -20,6 +20,10 @@ L1:     lda     (ptr1),y
         sta     (ptr2),y
         beq     L9
         iny
+        lda     (ptr1),y        ; (Y is odd here)
+        sta     (ptr2),y
+        beq     L9
+        iny
         bne     L1
         inc     ptr1+1
         inc     ptr2+1

@@ -31,34 +31,41 @@ rest:   lda     tmp3
         rts
 
 divide:                         ; the quotient to ptr1/ptr2, the rest to tmp1 to tmp4
-        lda     #0
+        ldy     #0
+        sty     tmp3
+        sty     tmp4
+        lda     ptr4
+        ora     ptr4+1
+        beq     small
+
+; By 65536 or more: the quotient has 16 bits. ptr2 is the lower half of the number and gets the quotient
+
+        lda     ptr2
         sta     tmp1
+        lda     ptr2+1
         sta     tmp2
-        sta     tmp3
-        sta     tmp4
-        ldy     #32
-@L1:    asl     ptr1
-        rol     ptr1+1
-        rol     ptr2
+        lda     ptr1
+        sta     ptr2
+        lda     ptr1+1
+        sta     ptr2+1
+        ldx     #16
+@L1:    asl     ptr2
         rol     ptr2+1
         rol     tmp1
         rol     tmp2
         rol     tmp3
         rol     tmp4
-        bcs     @L3
-        lda     tmp4
-        cmp     ptr4+1
-        bne     @L2
-        lda     tmp3
-        cmp     ptr4
-        bne     @L2
-        lda     tmp2
-        cmp     ptr3+1
-        bne     @L2
+        bcs     @L2
         lda     tmp1
         cmp     ptr3
-@L2:    bcc     @L4
-@L3:    lda     tmp1
+        lda     tmp2
+        sbc     ptr3+1
+        lda     tmp3
+        sbc     ptr4
+        lda     tmp4
+        sbc     ptr4+1
+        bcc     @L3
+@L2:    lda     tmp1            ; (C is 1)
         sbc     ptr3
         sta     tmp1
         lda     tmp2
@@ -70,9 +77,84 @@ divide:                         ; the quotient to ptr1/ptr2, the rest to tmp1 to
         lda     tmp4
         sbc     ptr4+1
         sta     tmp4
-        inc     ptr1
-@L4:    dey
+        inc     ptr2
+@L3:    dex
         bne     @L1
+        lda     ptr2
+        sta     ptr1
+        lda     ptr2+1
+        sta     ptr1+1
+        stx     ptr2
+        stx     ptr2+1
+        rts
+
+; By less than 65536. The highest bytes that are 0 need no work
+
+small:  sty     tmp2
+        ldy     #32
+@L1:    lda     ptr2+1
+        bne     @L2
+        ldx     ptr2
+        stx     ptr2+1
+        ldx     ptr1+1
+        stx     ptr2
+        ldx     ptr1
+        stx     ptr1+1
+        sta     ptr1
+        tya
+        sec
+        sbc     #8
+        tay
+        bne     @L1
+        sta     tmp1            ; 0 / something
+        rts
+@L2:    lda     #0
+        ldx     ptr3+1
+        bne     word
+
+; By less than 256
+
+@L3:    asl     ptr1
+        rol     ptr1+1
+        rol     ptr2
+        rol     ptr2+1
+        rol     a
+        bcs     @L4
+        cmp     ptr3
+        bcc     @L5
+@L4:    sbc     ptr3
+        inc     ptr1
+@L5:    dey
+        bne     @L3
+        sta     tmp1
+        rts
+
+word:   asl     ptr1
+        rol     ptr1+1
+        rol     ptr2
+        rol     ptr2+1
+        rol     a
+        rol     tmp2
+        bcs     @L1             ; (17 bits)
+        tax
+        sec
+        sbc     ptr3
+        sta     tmp1
+        lda     tmp2
+        sbc     ptr3+1
+        bcs     @L2
+        txa
+        bcc     @L3
+@L1:    sbc     ptr3
+        sta     tmp1
+        lda     tmp2
+        sbc     ptr3+1
+@L2:    sta     tmp2
+        lda     tmp1
+        inc     ptr1
+@L3:    dey
+        bne     word
+        sta     tmp1
         rts
 
 n8bldiv:

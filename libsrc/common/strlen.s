@@ -30,6 +30,9 @@ _strlen_ptr4:
 L1:     lda     (ptr4),y
         beq     L9
         iny
+        lda     (ptr4),y        ; (Y is odd here)
+        beq     L9
+        iny
         bne     L1
         inc     ptr4+1
         inx

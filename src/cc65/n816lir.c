@@ -1447,6 +1447,22 @@ int N8_Finalize (Fn* Func, int Quick)
     return FarBranches ();
 }
 
+static int RoutineCycles (const char* Name)
+/* Twice the cycles of a routine of the library, with the call */
+{
+    static const struct { const char* Name; int Cycles; } R[] = {
+        { "n8push2", 170 }, { "n8push", 76 }, { "n8room", 60 }, { "n8subsp", 78 }, { "n8addsp", 72 }, { "n8sh", 100 }, { "n8asr", 100 },
+        { "n8mul", 200 }, { "n8u", 300 }, { "n8div", 300 }, { "n8mod", 300 }, { "n8l", 600 }
+    };
+    unsigned I;
+    for (I = 0; I < sizeof (R) / sizeof (R[0]); ++I) {
+        if (strncmp (Name, R[I].Name, strlen (R[I].Name)) == 0) {
+            return R[I].Cycles;
+        }
+    }
+    return 60;
+}
+
 static int Cycles (const Ins* I)
 /* Twice the cycles of the instruction */
 {
@@ -1459,7 +1475,7 @@ static int Cycles (const Ins* I)
         case I_ZX:      return 4 + 2 * M16;
         case I_ASM:     return 8;
         case I_REP: case I_SEP: case I_XBA: return 6;
-        case I_JSR:     return I->Sym[0] == 'n' ? 60 : 24;              /* (with the RTS; about what a routine takes) */
+        case I_JSR:     return I->Sym[0] == 'n' ? RoutineCycles (I->Sym) : 24;          /* (with the RTS) */
         case I_RTS:     return 0;
         case I_JMP: case I_BRA: return 6;
         case I_JMPX:    return 12;

@@ -2667,6 +2667,43 @@ static void ShiftVar (Node* N, Dest* D)
     }
 }
 
+static int ByteShift (Node* N, Dest* D)
+/* A byte, 1 to 3 bits to the left, makes two bytes: both together are shorter than one after the other */
+{
+    Node* A = N->A;
+    int64_t R = N->B->Op == N_CONST ? N->B->V : 0;
+    if (R < 1 || R > 3 || D->Size != 2 || PostCount || !IsNum (Lane (A, 1), 0)) {
+        return 0;
+    }
+    A = Lane (A, 0);
+    if (R == 1) {
+        if (Clobbers (D, 0, A, 0) && !SamePlace (D, 0, A)) {
+            return 0;
+        }
+        EvalA (A);
+        Acc (I_ASL);
+        NewA ();
+        PutA (D, 0);
+        EvalA (Num (0, 1));
+        Acc (I_ROL);
+        NewA ();
+        PutA (D, 1);
+        return 1;
+    }
+    if (!Anywhere (D, 2) || Clobbers (D, 1, A, 0)) {
+        return 0;
+    }
+    Put (D, 1, Num (0, 1));
+    EvalA (A);
+    for (; R > 0; --R) {
+        Acc (I_ASL);
+        NewA ();
+        Rmw (I_ROL, D, 1);
+    }
+    PutA (D, 0);
+    return 1;
+}
+
 static void Wide (Node* N, Dest* D)
 /* All bytes of the value to their places. (Its addresses are ready.) */
 {
@@ -2682,6 +2719,9 @@ static void Wide (Node* N, Dest* D)
         }
     }
     if (K == Size) {
+        if (N->Op == N_SHL && ByteShift (N, D)) {
+            return;
+        }
         PutAll (D, L, Size);
         return;
     }

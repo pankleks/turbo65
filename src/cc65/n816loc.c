@@ -361,6 +361,14 @@ static int Overlap (int R, int OnStack, int Loc)
             return 1;
         }
     }
+    for (I = 0; I < Copies; ++I) {              /* a copy may have the same place, but not a part of it */
+        int P = CopyA[I] == R ? CopyB[I] : CopyB[I] == R ? CopyA[I] : R;
+        const VReg* V = &F->V[P];
+        if (P != R && V->Loc >= 0 && V->Loc < LOC_REG && V->OnStack == OnStack && V->Loc != Loc &&
+            Loc < V->Loc + N8_ROOM (V) && V->Loc < Loc + N8_ROOM (&F->V[R])) {
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -402,16 +410,31 @@ static int OnStackOnly (const VReg* V)
 static void Bytes (void)
 /* 8-bit CPUs: how many bytes does the value of each variable need? */
 {
+    typedef struct { int64_t Min, Max; int LowOnly; } Need;
+    Need* Needs = xmalloc ((F->VCount + 1) * sizeof (Need));
     int I;
     for (I = 0; I < F->VCount; ++I) {
+        Needs[I].Min = F->V[I].Min;
+        Needs[I].Max = F->V[I].Max;
+        Needs[I].LowOnly = F->V[I].LowOnly;
+    }
+    for (I = 0; I < F->VCount; ++I) {           /* a twin has the place of all the variables that it is a copy of */
+        if (F->V[I].Twin) {
+            Need* T = &Needs[F->V[I].Twin - 1];
+            T->Min = T->Min < Needs[I].Min ? T->Min : Needs[I].Min;
+            T->Max = T->Max > Needs[I].Max ? T->Max : Needs[I].Max;
+            T->LowOnly = T->LowOnly && Needs[I].LowOnly;
+        }
+    }
+    for (I = 0; I < F->VCount; ++I) {
         VReg* V = &F->V[I];
-        const VReg* T = V->Twin ? &F->V[V->Twin - 1] : V;
-        int64_t Min = V->Min < T->Min ? V->Min : T->Min, Max = V->Max > T->Max ? V->Max : T->Max;
+        const Need* T = &Needs[V->Twin ? V->Twin - 1 : I];
+        int64_t Min = T->Min, Max = T->Max;
         V->Signed = 0;
         if (F->SetJmp) {
             V->Bytes = V->Narrow ? 1 : V->Size;
             V->Signed = V->Narrow && !V->Uns;
-        } else if ((V->LowOnly && T->LowOnly) || (Min >= 0 && Max <= 0xFF)) {
+        } else if (T->LowOnly || (Min >= 0 && Max <= 0xFF)) {
             V->Bytes = 1;
         } else if (Min >= -0x80 && Max <= 0x7F) {
             V->Bytes = V->Signed = 1;
@@ -424,12 +447,7 @@ static void Bytes (void)
             V->Bytes = V->Size;
         }
     }
-    for (I = 0; I < F->VCount; ++I) {           /* (a copy is as large as what it is a copy of) */
-        if (F->V[I].Twin) {
-            F->V[F->V[I].Twin - 1].Bytes = F->V[I].Bytes;
-            F->V[F->V[I].Twin - 1].Signed = F->V[I].Signed;
-        }
-    }
+    xfree (Needs);
 }
 
 void N8_Lower (Fn* Func, int MaxTemps)

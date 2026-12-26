@@ -220,7 +220,7 @@ typedef struct {
     Node* FlagT;                        /* .. or of this byte */
 } State;
 static State Now;
-static int Failed;                      /* too few places for temporary values */
+static int Failed;                      /* too few places for temporary values: the line where it was found */
 static int Pin[3];                      /* the register holds an index that is needed */
 static int Keep[3];                     /* 1 + the variable living there that this statement or a later one reads */
 static int* LiveVar[3];                 /* .. alive before each statement */
@@ -570,7 +570,7 @@ static Opnd StackPlace (int64_t Off)
     O.Need = 2;
     O.Idx = Num (Off, 1);
     if (Off > 255) {
-        Failed = 1;
+        Failed = __LINE__;
     }
     return O;
 }
@@ -605,7 +605,7 @@ static Node* Temp (int Size)
         }
     }
     if (I < 0) {
-        Failed = 1;
+        Failed = __LINE__;
         I = 0;
     }
     TempUsed |= Bits << I;
@@ -898,6 +898,7 @@ static int Decode (Node* A, int Size, Opnd* O)
     Opnd P;
     int64_t Max;
     int I;
+    memset (&P, 0, sizeof (P));
     memset (&U, 0, sizeof (U));
     memset (O, 0, sizeof (*O));
     if (A->Size != 2) {
@@ -974,14 +975,26 @@ typedef struct { int R; Node* Addr; Opnd O; int Size, Vol; } Dest;
 static void Wide (Node* N, Dest* D);
 static Dest ToVar (int R);
 
-static Node* ToTemp (Node* N, int Size)
-/* The value to temporary bytes */
+typedef struct { int Temps, Cached, PinX, PinY; } Mark;
+static int CacheCount;                  /* pointers that this statement has worked out */
+
+static Mark Begin (void)
 {
-    Node* T = Temp (Size);
-    Dest D = ToVar (T->R);
-    D.Size = Size;
-    Wide (N, &D);
-    return T;
+    Mark M;
+    M.Temps = TempUsed;
+    M.Cached = CacheCount;
+    M.PinX = Pin[REG_X];
+    M.PinY = Pin[REG_Y];
+    return M;
+}
+
+static void End (Mark M, int Keeps)
+/* What was necessary to work out a value is free again, but not these bytes */
+{
+    TempUsed = M.Temps | Keeps;
+    CacheCount = M.Cached;
+    Pin[REG_X] = M.PinX;
+    Pin[REG_Y] = M.PinY;
 }
 
 static Node* ReadyIndex (Node* T, int Need)
@@ -998,7 +1011,11 @@ static Node* ReadyIndex (Node* T, int Need)
         return T;
     }
     R = Need == 1 && !Pin[REG_X] && !Reserved (REG_X) && (Pin[REG_Y] || Reserved (REG_Y) || !Holds (REG_Y, T)) ? REG_X : REG_Y;
-    EvalA (T);
+    {
+        Mark M = Begin ();
+        EvalA (T);
+        End (M, 0);
+    }
     if (Pin[R] || Reserved (R)) {
         Node* M = Temp (1);
         Emit (I_STA, AM_MEM);
@@ -1020,9 +1037,9 @@ static Node* ReadyIndex (Node* T, int Need)
     return T;
 }
 
-typedef struct { Node* From; Node* To; } Cached;        /* pointers that this statement has worked out */
+typedef struct { Node* From; Node* To; } Cached;
 static Cached Cache[4];
-static int CacheCount;
+static Node* WideTemp (Node* N, int Size);
 
 static Node* PointerTo (Node* T)
 {
@@ -1033,7 +1050,7 @@ static Node* PointerTo (Node* T)
             return Cache[I].To;
         }
     }
-    P = ToTemp (T, 2);
+    P = WideTemp (T, 2);
     if (CacheCount < 4) {
         Cache[CacheCount].From = T;
         Cache[CacheCount++].To = P;
@@ -1172,7 +1189,7 @@ static void LoadIndex (int R, Node* T)
         return;
     }
     if (Reserved (R)) {
-        Failed = 1;
+        Failed = __LINE__;
         return;
     }
     if (Holds (REG_A, T) && !Pin[R]) {
@@ -1218,7 +1235,7 @@ static void LoadIndex (int R, Node* T)
         }
     }
     if (Pin[R] || !CanLoad (T, R) || !Get (T, &O)) {
-        Failed = 1;
+        Failed = __LINE__;
         return;
     }
     Index (R == REG_X ? I_LDX : I_LDY, &O);
@@ -1289,7 +1306,7 @@ static int Get (Node* T, Opnd* O)
                 Node* M = Temp (1);
                 *O = VarPlace (M->R, 0);
                 if (Now.R[R].Var != T->R + 1) {
-                    Failed = 1;
+                    Failed = __LINE__;
                 }
                 Index (R == REG_X ? I_STX : I_STY, O);
                 AddTree (R, M);
@@ -1354,6 +1371,15 @@ static int TempByte (void)
     Index (I_STA, &O);
     AddTree (REG_A, M);
     return M->R;
+}
+
+static Node* ByteTemp (Node* T)
+/* The byte to a temporary one */
+{
+    Mark M = Begin ();
+    EvalA (T);
+    End (M, 0);
+    return RegLane (TempByte (), 0);
 }
 
 static void Bool (Node* N);
@@ -1425,7 +1451,7 @@ static int FreeIndex (Node* T)
     if (T && X && Holds (REG_X, T)) { return REG_X; }
     if (T && Y && Holds (REG_Y, T)) { return REG_Y; }
     if (X) { return REG_X; }
-    if (!Y) { Failed = 1; }
+    if (!Y) { Failed = __LINE__; }
     return REG_Y;
 }
 
@@ -1439,7 +1465,7 @@ static void EvalA (Node* N)
         return;
     }
     if (Reserved (REG_A)) {
-        Failed = 1;
+        Failed = __LINE__;
         return;
     }
     for (R = REG_X; R <= REG_Y; ++R) {
@@ -1454,11 +1480,16 @@ static void EvalA (Node* N)
     switch (N->Op) {
         case N_CONST: case N_ADDR: case N_LOAD: case N_VREG:
             if (N->Op == N_LOAD && !Decode (N->A, 1, &O)) {
-                EvalA (Ready (N));
+                Node* M = Ready (N);
+                if (!Decode (M->A, 1, &O)) {
+                    Failed = __LINE__;
+                    return;
+                }
+                EvalA (M);
                 break;
             }
             if (!Get (N, &O)) {
-                Failed = 1;
+                Failed = __LINE__;
                 return;
             }
             OpM (I_LDA, &O, 0);
@@ -1473,17 +1504,14 @@ static void EvalA (Node* N)
                     A = B;
                     B = T;
                 } else if (!IsEasy (B)) {
-                    int Old = TempUsed;
                     A = Ready (A);
                     if (IsEasy (A)) {
                         Node* T = A;
                         A = B;
                         B = T;
                     } else {
-                        EvalA (B);
-                        B = RegLane (TempByte (), 0);
+                        B = ByteTemp (B);
                     }
-                    (void) Old;
                 }
             }
             EvalA (A);
@@ -1495,7 +1523,7 @@ static void EvalA (Node* N)
                 Op0 (I_CLC);
             }
             if (!Get (B, &O)) {
-                Failed = 1;
+                Failed = __LINE__;
                 return;
             }
             OpM (Op, &O, 0);
@@ -1509,8 +1537,7 @@ static void EvalA (Node* N)
                     Imm (I_ADC, N->A->V);
                     break;
                 }
-                EvalA (N->B);
-                R = TempByte ();
+                R = ByteTemp (N->B)->R;
                 EvalA (N->A);
                 Op0 (I_SEC);
                 O = VarPlace (R, 0);
@@ -1520,7 +1547,7 @@ static void EvalA (Node* N)
             EvalA (N->A);
             Op0 (I_SEC);
             if (!Get (N->B, &O)) {
-                Failed = 1;
+                Failed = __LINE__;
                 return;
             }
             OpM (I_SBC, &O, 0);
@@ -1612,7 +1639,7 @@ static Dest ToMem (Node* A, int Size, int Vol)
     D.Size = Size;
     D.Vol = Vol;
     if (!Decode (A, Size, &D.O)) {
-        Failed = 1;
+        Failed = __LINE__;
     }
     D.O.Vol = Vol;
     return D;
@@ -1672,7 +1699,7 @@ static void PutA (const Dest* D, int K)
     if (R >= 0) {
         if (R != REG_A) {
             if (Pin[R]) {
-                Failed = 1;
+                Failed = __LINE__;
             }
             Op0 (R == REG_X ? I_TAX : I_TAY);
             Written (D, K);
@@ -1884,8 +1911,7 @@ static void PutAll (const Dest* D, Node** L, int N)
         if (Best < 0) {                 /* a circle: one of them has to wait elsewhere */
             for (I = 0; Done >> I & 1; ++I) {
             }
-            EvalA (L[I]);
-            L[I] = RegLane (TempByte (), 0);
+            L[I] = ByteTemp (L[I]);
             continue;
         }
         Put (D, Best, L[Best]);
@@ -1918,7 +1944,7 @@ static void DoPosts (int K)
             continue;
         }
         if (!Get (T, &O)) {
-            Failed = 1;
+            Failed = __LINE__;
             return;
         }
         OpM (Posts[I].Op == N_AND ? I_AND : Posts[I].Op == N_OR ? I_ORA : I_EOR, &O, 0);
@@ -1969,10 +1995,14 @@ static void WideTo (Node* N, Dest* D)
 }
 
 static Node* WideTemp (Node* N, int Size)
+/* The value to temporary bytes. (Its addresses need not be ready) */
 {
+    Mark M = Begin ();
     Node* T = Temp (Size);
+    int Bits = TempUsed & ~M.Temps;
     Dest D = ToVar (T->R);
-    WideTo (N, &D);
+    WideTo (Ready (N), &D);
+    End (M, Bits);
     return T;
 }
 
@@ -2113,7 +2143,7 @@ static void AddSub (Node* N, Dest* D)
     /* the highest bytes: only the carry changes them, and they are where they belong */
     Top = Size;
     if (PostCount == 0) {
-        while (Top > First + 1 && IsNum (LB[Top - 1], Sub ? 0 : 0) && SamePlace (D, Top - 1, LA[Top - 1]) && CanRmw (D, Top - 1)) {
+        while (Top > First + 1 && IsNum (LB[Top - 1], 0) && SamePlace (D, Top - 1, LA[Top - 1]) && CanRmw (D, Top - 1)) {
             --Top;
         }
         if (Top == Size && !Sub && B->Op == N_CONST) {          /* minus a small number */
@@ -2171,7 +2201,7 @@ static void AddSub (Node* N, Dest* D)
             Op0 (Sub ? I_SEC : I_CLC);
         }
         if (!Get (LB[K], &O)) {
-            Failed = 1;
+            Failed = __LINE__;
             return;
         }
         OpM (Sub ? I_SBC : I_ADC, &O, 0);
@@ -2239,8 +2269,6 @@ static void ShiftNum (Node* N, Dest* D)
                 }
             }
             if (Ok) {
-                for (K = Size - 1; K >= 0 && K < Q; --K) {
-                }
                 for (K = Q; K < Size; ++K) {
                     if (PostCount == 0 && SamePlace (D, K, L[K]) && CanRmw (D, K) && !Holds (REG_A, L[K])) {
                         Rmw (K == Q ? I_ASL : I_ROL, D, K);
@@ -2258,7 +2286,7 @@ static void ShiftNum (Node* N, Dest* D)
                 return;
             }
         }
-        if (R >= 5 && Size - Q >= 2) {                  /* a byte further, and back */
+        if (R == 7 && Size - Q >= 2) {                  /* a byte further, and one bit back */
             int J;
             T = Temp (Size - Q);
             E = ToVar (T->R);
@@ -2273,20 +2301,12 @@ static void ShiftNum (Node* N, Dest* D)
             Imm (I_LDA, 0);
             Acc (I_ROR);
             NewA ();
-            /* the highest bits come from the byte that has been shifted out: again from there */
-            if (R < 7) {
-                int S = N8_NewLabel ();
-                (void) S;
-                TempUsed = TempUsed;
-                T = 0;
-            } else {
-                PutA (&E, 0);
-                for (K = 0; K < Size; ++K) {
-                    L[K] = AfterPosts (K < Q ? Num (0, 1) : RegLane (T->R, K - Q), K);
-                }
-                PutAll (D, L, Size);
-                return;
+            PutA (&E, 0);
+            for (K = 0; K < Size; ++K) {
+                L[K] = AfterPosts (K < Q ? Num (0, 1) : RegLane (T->R, K - Q), K);
             }
+            PutAll (D, L, Size);
+            return;
         }
         if (Q || !Anywhere (D, Size)) {
             if (!(Q && Anywhere (D, Size))) {
@@ -2426,8 +2446,7 @@ static void ShiftVar (Node* N, Dest* D)
         C = Lane (WideTemp (N->B, 2), 0);
     }
     if (!CanLoad (C, REG_X) && !CanLoad (C, REG_Y)) {
-        EvalA (C);
-        C = RegLane (TempByte (), 0);
+        C = ByteTemp (C);
     }
     if (Anywhere (D, From) && !Clobbers (D, 0, C, 0) && !Clobbers (D, 1, C, 1) && (From < 4 || (!Clobbers (D, 2, C, 0) && !Clobbers (D, 3, C, 0)))) {
         T = 0;
@@ -2569,6 +2588,8 @@ static void Wide (Node* N, Dest* D)
             signed char Digit[33];
             Node* X = N->A;
             Node* Sum = 0;
+            Node* T = 0;
+            Dest E;
             int Shift = 0;
             N8_MulDigits (N->B->V, N->Size, Digit);
             if (!AllEasy (X, Size, 0)) {
@@ -2593,7 +2614,18 @@ static void Wide (Node* N, Dest* D)
                 if (Sum == 0) {
                     Sum = Digit[K] < 0 ? Mk (N_NEG, N->Size, X, 0) : X;
                 } else {
-                    Sum = Mk (Digit[K] < 0 ? N_SUB : N_ADD, N->Size, Mk (N_SHL, N->Size, Sum, Num (Shift, 2)), X);
+                    /* the sum so far stays in the same bytes */
+                    if (T == 0) {
+                        T = Temp (Size);
+                        E = ToVar (T->R);
+                        E.Size = Size;
+                    }
+                    WideTo (Mk (N_SHL, N->Size, Sum, Num (Shift, 2)), &E);
+                    Sum = Mk (Digit[K] < 0 ? N_SUB : N_ADD, N->Size, T, X);
+                    if (K > 0) {
+                        WideTo (Sum, &E);
+                        Sum = T;
+                    }
                 }
                 Shift = 0;
             }
@@ -2609,9 +2641,13 @@ static void Wide (Node* N, Dest* D)
             int B = N8_DivShift (N);
             Node* X = N->A;
             if (B) {
+                Dest E;
                 X = WideTemp (X, N->Size);
-                Wide (Mk (N_ASR, N->Size, Mk (N_ADD, N->Size, X, Mk (N_AND, N->Size, Mk (N_ASR, N->Size, X, Num (8 * N->Size - 1, 2)),
-                          Num ((INT64_C (1) << B) - 1, N->Size))), Num (B, 2)), D);
+                E = ToVar (X->R);
+                E.Size = N->Size;
+                WideTo (Mk (N_ADD, N->Size, X, Mk (N_AND, N->Size, Mk (N_ASR, N->Size, X, Num (8 * N->Size - 1, 2)),
+                                                                 Num ((INT64_C (1) << B) - 1, N->Size))), &E);
+                Wide (Mk (N_ASR, N->Size, X, Num (B, 2)), D);
                 return;
             }
             break; }
@@ -2681,7 +2717,7 @@ static void CmpByte (Node* A, Node* B)
     }
     EvalA (A);
     if (!Get (B, &O)) {
-        Failed = 1;
+        Failed = __LINE__;
         return;
     }
     OpM (I_CMP, &O, 0);
@@ -2693,8 +2729,7 @@ static Node* Easy (Node* T)
     if (IsEasy (T)) {
         return T;
     }
-    EvalA (T);
-    return RegLane (TempByte (), 0);
+    return ByteTemp (T);
 }
 
 static void Equality (Node* A, Node* B, int Size, int Equal, int L)
@@ -2811,7 +2846,7 @@ static void Compare (Node* A, Node* B, int Size, int First, int Bias, int Signed
             LB[K] = Num (LB[K]->V ^ 0x80, 1);
         }
         if (!Get (LB[K], &O)) {
-            Failed = 1;
+            Failed = __LINE__;
             return;
         }
         if (K == 0 && !(Signed && N == 1)) {
@@ -3044,12 +3079,7 @@ static void LoadAX (Node* N, int Size)
         return;
     }
     if (!AllLanes (N, Size)) {
-        Node* T;
-        if (Size == 2 && N->Size == 2 && (N->Op == N_ADD || N->Op == N_SUB) && !IS_SMALL (F)) {
-            /* the last byte of the sum is in A */
-        }
-        T = WideTemp (N, Size);
-        N = T;
+        N = WideTemp (N, Size);
     }
     for (K = 0; K < Size; ++K) {
         L[K] = Lane (N, K);
@@ -3122,7 +3152,7 @@ static void FromAX (Dest* D, int Size)
     /* (X first, if the low byte goes there) */
     if (D->R >= 0 && LaneReg (D->R, 0) == REG_X) {
         if (D->Size > 1) {
-            Failed = 1;
+            Failed = __LINE__;
         }
         PutA (D, 0);
         return;
@@ -3181,7 +3211,7 @@ static void Routine (Dest* D, Node* N)
     }
     if (Size == 4) {
         B = Ready (N->B);
-        if (TempUsed & 0x0F) { Failed = 1; }
+        if (TempUsed & 0x0F) { Failed = __LINE__; }
         TempUsed |= 0x0F;
         P = Fixed (LOC_SCRATCH + SCRATCH_VARS, 4);
         E = ToVar (P->R);
@@ -3193,13 +3223,13 @@ static void Routine (Dest* D, Node* N)
     } else {
         int Small = SA == 1 && SB == 1 && Op != N_DIV && Op != N_MOD;
         B = Ready (N->B);
-        if (TempUsed & 0x0C) { Failed = 1; }
+        if (TempUsed & 0x0C) { Failed = __LINE__; }
         TempUsed |= 0x0C;
         P = Fixed (LOC_SCRATCH + SCRATCH_VARS + 2, 2);
         E = ToVar (P->R);
         E.Size = Small ? 1 : 2;
         WideTo (B, &E);
-        if (TempUsed & 0x03) { Failed = 1; }
+        if (TempUsed & 0x03) { Failed = __LINE__; }
         TempUsed |= 0x03;
         P = Fixed (LOC_SCRATCH + SCRATCH_VARS, 2);
         E = ToVar (P->R);
@@ -3207,9 +3237,6 @@ static void Routine (Dest* D, Node* N)
         WideTo (A, &E);
         Name = Small ? (Op == N_MUL ? "n8bmulb" : Op == N_UDIV ? "n8budivb" : "n8bumodb")
                      : Op == N_MUL ? "n8bmul" : Op == N_DIV ? "n8bdiv" : Op == N_MOD ? "n8bmod" : Op == N_UDIV ? "n8budiv" : "n8bumod";
-    }
-    if (Reserved (REG_A) || Reserved (REG_X) || Reserved (REG_Y)) {
-        Failed = 1;
     }
     Call (Name);
     FromAX (D, Size);
@@ -3300,7 +3327,7 @@ static void CopyMem (Stmt* S)
             Decode (To, 1, &P);
         }
         if (Reserved (REG_Y) || Pin[REG_Y]) {
-            Failed = 1;
+            Failed = __LINE__;
             return;
         }
         if (O.Need == 0) { O.Mode = AM_Y; }
@@ -3341,7 +3368,7 @@ static void CopyMem (Stmt* S)
         Dest DA = ToVar (A->R), DB = ToVar (B->R);
         Opnd OA = StaticPlace (F->V[A->R].Loc), OB = StaticPlace (F->V[B->R].Loc);
         if (Reserved (REG_Y) || Reserved (REG_X)) {
-            Failed = 1;
+            Failed = __LINE__;
             return;
         }
         OA.Mode = OB.Mode = AM_INDY;
@@ -3445,7 +3472,7 @@ static void CallFn (Stmt* S)
             Dest D = ToVar (P->R);
             F->V[P->R].Temp = 0;
             Wide (Ready (A), &D);
-            Slot += A->Size;
+            Slot += A->Size == 4 ? 4 : 2;
             TempUsed = CacheCount = 0;
             Pin[REG_X] = Pin[REG_Y] = 0;
         }
@@ -3500,9 +3527,6 @@ static void CallFn (Stmt* S)
     Pushed = 0;
     TempUsed = CacheCount = 0;
     Pin[REG_X] = Pin[REG_Y] = 0;
-    if (Reserved (REG_A) || Reserved (REG_X) || Reserved (REG_Y)) {
-        Failed = 1;
-    }
     ForgetAll ();
     if (S->R >= 0 && F->V[S->R].Loc >= 0) {
         Dest D = ToVar (S->R);
@@ -3631,7 +3655,7 @@ static void Switch (Stmt* S)
         EvalA (Lane (A, 0));
     }
     if (Reserved (REG_X)) {
-        Failed = 1;
+        Failed = __LINE__;
     }
     Cases (C, N, S->L, N && C[0].V == 0 && Now.Flag == 1, 0);
     Lose (REG_A);
@@ -3825,7 +3849,9 @@ static void CheckVolatile (const Stmt* S, int From)
     for (; From < F->ICount; ++From) {
         N -= F->I[From].Vol;
     }
-    Failed |= N != 0;
+    if (N) {
+        Failed = __LINE__;
+    }
 }
 
 int N8_Select8 (Fn* Func)
@@ -3940,9 +3966,12 @@ int N8_Select8 (Fn* Func)
         /* are the variables living in registers there that are needed behind the statement? */
         for (K = 0; K < 3; ++K) {
             if (OutVar[K][I] && Now.R[K].Var != OutVar[K][I]) {
-                Failed = 1;
+                Failed = __LINE__;
             }
         }
+    }
+    if (Failed && N8_DumpTrees) {
+        fprintf (stderr, "statement %d: failed in line %d\n", I - 1, Failed);
     }
     return !Failed;
 }

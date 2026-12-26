@@ -1322,7 +1322,14 @@ static void Generate (Fn* F)
         N8_Lower (F, Limit);
         N8_Places (F);
         if (N8_DumpTrees) {
+            int I;
             N8_Dump (F, stderr);
+            for (I = 0; I < F->VCount; ++I) {
+                const VReg* V = &F->V[I];
+                if (V->Loc >= 0) {
+                    fprintf (stderr, " v%d: %s%X, %d of %d bytes%s, twin %d\n", I, V->OnStack ? "stack " : "", V->Loc, V->Bytes, V->Size, V->Stay ? ", stays" : "", V->Twin - 1);
+                }
+            }
         }
         if (Try (F, &Best, 0)) {
             break;

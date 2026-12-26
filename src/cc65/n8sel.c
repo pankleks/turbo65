@@ -3920,6 +3920,48 @@ static void Cases (const Case* C, int N, int Default, int Tested, int64_t Sub)
     Branch (I_BRA, Default);
 }
 
+static void Groups (Case* C, int N, int Default, Node* A)
+/* The same with two bytes: the high one is in A. All cases with the same one are compared together. (Their values are changed) */
+{
+    State Old = Now;
+    int I, First, Count = 1;
+    for (I = 1; I < N; ++I) {
+        Count += C[I].V >> 8 != C[I - 1].V >> 8;
+    }
+    if (Count > 6) {                                            /* two halves */
+        int H = N8_NewLabel ();
+        for (First = N / 2; First < N - 1 && C[First].V >> 8 == C[First - 1].V >> 8; ++First) {
+        }
+        if (C[First].V >> 8 != C[First - 1].V >> 8) {
+            Imm (I_CMP, C[First].V >> 8);
+            Branch (I_BCS, H);
+            Groups (C, First, Default, A);
+            Now = Old;
+            Label (H);
+            Groups (C + First, N - First, Default, A);
+            return;
+        }
+    }
+    for (First = 0; First < N; First = I) {
+        int64_t High = C[First].V >> 8;
+        int Next = 0;
+        for (I = First; I < N && C[I].V >> 8 == High; ++I) {
+            C[I].V &= 0xFF;
+        }
+        if (I < N) {
+            Next = N8_NewLabel ();
+        }
+        Imm (I_CMP, High);
+        Branch (I_BNE, Next ? Next : Default);
+        EvalA (Lane (A, 0));
+        Cases (C + First, I - First, Default, C[First].V == 0 && Now.Flag == 1, 0);
+        Now = Old;
+        if (Next) {
+            Label (Next);
+        }
+    }
+}
+
 static void Switch (Stmt* S)
 {
     Case* C = xmalloc ((S->Count + 1) * sizeof (Case));
@@ -3946,6 +3988,13 @@ static void Switch (Stmt* S)
         Node* H = Mk (N_SHR, A->Size, A, Num (8, 2));
         Equality (H, Num (0, A->Size), Size - 1, 0, S->L);
         Size = 1;
+    } else if (Size == 2 && N && !Reserved (REG_X)) {
+        EvalA (Lane (A, 1));
+        Groups (C, N, S->L, A);
+        Lose (REG_A);
+        Lose (REG_X);
+        xfree (C);
+        return;
     } else if (Size > 1) {
         for (I = 0; I < N; ++I) {
             Equality (A, Num (C[I].V, A->Size), Size, 1, C[I].L);

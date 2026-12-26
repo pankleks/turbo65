@@ -334,6 +334,17 @@ void N8_Clear (const SegContext* S)
 #define HASH 1024
 static Sym8* Table[HASH];
 
+int N8_IsOpen (const Type* T)
+/* Is the last member an array without a size? Its elements do not count in SizeOf () */
+{
+    const SymEntry* Tag;
+    while (IsTypeArray (T)) {
+        T = GetElementType (T);
+    }
+    Tag = IsClassStruct (T) ? GetESUTagSym (T) : 0;
+    return Tag && SymHasFlexibleArrayMember (Tag);
+}
+
 static Sym8* FindLabel (const char* Name, Fn* Of)
 {
     unsigned H = 0;
@@ -362,6 +373,7 @@ static Sym8* FindLabel (const char* Name, Fn* Of)
                 S->Func = 1;
             } else {
                 S->Size = SizeOf (E->Type);
+                S->Open = N8_IsOpen (E->Type);
                 S->Zp = (E->Flags & SC_ZEROPAGE) != 0;
             }
         }
@@ -391,11 +403,12 @@ Sym8* N8_DataSym (Fn* Of, unsigned Label)
     return FindLabel (LocalDataLabelName (Label), Of ? Of : Cur ());
 }
 
-void N8_OwnStatic (unsigned Label, unsigned Size)
+void N8_OwnStatic (unsigned Label, unsigned Size, int Open)
 {
     Sym8* S = N8_DataSym (0, Label);
     S->Own = 1;
     S->Size = Size;
+    S->Open = Open;
 }
 
 Node* N8_Node (nop_t Op, int Size, Node* A, Node* B)

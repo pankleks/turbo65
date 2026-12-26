@@ -476,7 +476,7 @@ static void ParseStaticDecl (Declarator* Decl)
 
     }
     if (N8 && !IsQualVolatile (Decl->Type)) {
-        N8_OwnStatic (DataLabel, Size);
+        N8_OwnStatic (DataLabel, Size, N8_IsOpen (Decl->Type));
     }
 
     /* Cannot allocate an incomplete variable */

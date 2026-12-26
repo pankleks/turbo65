@@ -2991,6 +2991,70 @@ static Node* UsePointer (Node* N, Node* By)
     return N;
 }
 
+static Node* InBounds (Node* N, int Size)
+/* The address of an access to an object is in that object: what is added to its beginning is not more than that. So it is often a
+** byte: with short a[100], i * 2 is one. (Size: of the access)
+*/
+{
+    Address A;
+    int I, Last, Sure = 1;
+    Node* Sum = 0;
+    if (!Splits (N, Size, &A) || A.Bytes == A.N || A.S == 0 || A.S->Func || A.S->Open || A.S->Size < 4) {
+        return N;
+    }
+    Last = A.S->Size - Size - (int) A.V;                        /* (the highest sum) */
+    for (I = 0; I < A.N; ++I) {
+        int64_t Min, Max;
+        N8_Range (A.T[I], &Min, &Max);
+        Sure &= Min >= 0;
+    }
+    if (Last < 0 || Last > 255 || !(Sure || (A.N == 1 && A.V <= 0))) {
+        return N;
+    }
+    for (I = 0; I < A.N; ++I) {
+        Node* T = N8_Lo (A.T[I], 1);
+        Sum = Sum ? N8_Node (N_ADD, 1, Sum, T) : T;
+    }
+    return N8_Node (N_ADD, 2, N8_Ext (Sum, 2, 1), N8_Addr (A.S, A.V));
+}
+
+static Node* AllInBounds (Node* N)
+{
+    Node *A, *B;
+    if (N == 0) {
+        return 0;
+    }
+    A = AllInBounds (N->A);
+    B = AllInBounds (N->B);
+    if (N->Op == N_LOAD) {
+        A = InBounds (A, N->Size);
+    }
+    if (A != N->A || B != N->B) {
+        Node* M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        return M;
+    }
+    return N;
+}
+
+static void Bounds8 (void)
+{
+    int I, J;
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        S->A = AllInBounds (S->A);
+        S->B = AllInBounds (S->B);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            S->Arg[J] = AllInBounds (S->Arg[J]);
+        }
+        if (S->Op == S_STORE) {
+            S->A = InBounds (S->A, S->Size);
+        }
+    }
+}
+
 static int CountIn (const Node* N, const Node* L)
 {
     return N == 0 ? 0 : N8_SameTree (N, L) ? 1 : CountIn (N->A, L) + CountIn (N->B, L);
@@ -3589,7 +3653,9 @@ void N8_Optimize (Fn* Func)
     }
     N8_Lives (F);
     SimplifyWithRanges ();
-    if (N8_Byte && KeepLoads ()) {
+    if (N8_Byte) {
+        Bounds8 ();
+        KeepLoads ();
         SimplifyWithRanges ();
     }
     N8_Liveness (F);

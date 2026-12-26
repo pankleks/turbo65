@@ -79,7 +79,8 @@ extern unsigned N8_LastFlags;           /* CF_ type of the argument in the regis
 void N8_Rec (rop_t Op, unsigned Flags, uint64_t Val, int64_t Offs, uintptr_t Label);
 void N8_RecSwitch (struct Collection* Nodes, unsigned DefaultLabel, unsigned Depth);
 void N8_RecAsm (const char* Text);
-void N8_OwnStatic (unsigned Label, unsigned Size);      /* a static variable inside of a function */
+void N8_OwnStatic (unsigned Label, unsigned Size, int Open);    /* a static variable inside of a function */
+int  N8_IsOpen (const struct Type* T);
 struct ExprDesc;
 void N8_LocalOf (const struct ExprDesc* Expr);          /* the next address on the C stack is that of this expression */
 void N8_RecAddr (rop_t Op, int64_t Offs);
@@ -123,6 +124,7 @@ struct Sym8 {
     unsigned char   Own;                /* a static variable that only one function can name. 2: Promote () looks at it */
     unsigned char   Alone;              /* a static number or pointer whose address no one uses: no store through a pointer changes it */
     unsigned char   Taken;              /* its address is used for more than a direct access */
+    unsigned char   Open;               /* it may be longer than Size: a struct whose last member is an array [] */
     unsigned char   Active;             /* n816rec.c: its block has begun and not ended */
     unsigned char   OnStack;            /* frame: on the C stack, else in memory of its own (Loc) */
     int             Loc;                /* frame: its place, -1: not needed */

@@ -464,6 +464,7 @@ static Node* Fold (const Node* N)
         case N_SHL:     A = A << (B & 31); break;
         case N_SHR:     A = A >> (B & 31); break;
         case N_ASR:     A = SA >> (B & 31); break;
+        case N_ROR:     A = A >> B | A << (Size * 8 - B); break;
         case N_MUL:     A = (long) ((unsigned long) A * (unsigned long) B); break;
         case N_NEG:     A = -A; break;
         case N_COM:     A = ~A; break;
@@ -876,6 +877,11 @@ static Node* Simp (Node* N)
         case N_XOR:
             if (IsConst (B, 0)) {
                 return A;
+            }
+            /* x >> n | x << (all bits - n): a rotation */
+            if (((A->Op == N_SHR && B->Op == N_SHL) || (A->Op == N_SHL && B->Op == N_SHR)) && A->B->Op == N_CONST && B->B->Op == N_CONST &&
+                A->B->V > 0 && B->B->V > 0 && A->B->V + B->B->V == Size * 8 && N8_SameTree (A->A, B->A) && !N8_HasLoad (A, 1)) {
+                return N8_Node (N_ROR, Size, A->A, N8_Const (A->Op == N_SHR ? A->B->V : B->B->V, 2));
             }
             if (B->Op == N_CONST && B->V == Mask (Size)) {
                 return N->Op == N_OR ? B : Simp (N8_Node (N_COM, Size, A, 0));
@@ -2535,7 +2541,7 @@ void N8_Optimize (Fn* Func)
 static void DumpNode (const Node* N, FILE* Out)
 {
     static const char* const Names[] = {
-        "const", "addr", "v", "load", "ext", "lo", "+", "-", "&", "|", "^", "<<", ">>", ">>s", "*", "/", "/u", "%", "%u", "neg", "~",
+        "const", "addr", "v", "load", "ext", "lo", "+", "-", "&", "|", "^", "<<", ">>", ">>s", "ror", "*", "/", "/u", "%", "%u", "neg", "~",
         "==", "!=", "<", ">=", ">", "<=", "<u", ">=u", ">u", "<=u"
     };
     switch (N->Op) {

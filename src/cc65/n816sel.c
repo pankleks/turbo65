@@ -1412,6 +1412,30 @@ static void EvalA (Node* N, int Need)
             }
             break; }
 
+        case N_ROR: {                   /* (a word or a byte) */
+            int K = (int) N->B->V, Bits = 8 * N->Size;
+            M = N->Size;
+            EvalA (N->A, M);
+            if (M == 2 && K >= 4 && K <= 12) {
+                Op0 (I_XBA, 0, 0);
+                K = K >= 8 ? K - 8 : K + 8;
+            }
+            if (K > Bits / 2 - 1 || K == 0) {
+                for (; K > 0 && K < Bits; ++K) {
+                    Acc (I_ASL, M);
+                    Imm (I_ADC, 0, M);
+                }
+            } else {
+                for (; K > 0; --K) {
+                    int L = N8_NewLabel ();
+                    Acc (I_LSR, M);
+                    Branch (I_BCC, L);
+                    Imm (I_ORA, M == 1 ? 0x80 : 0x8000, M);
+                    Label (L);
+                }
+            }
+            break; }
+
         case N_MUL:
             MulConst (N, Need);
             break;
@@ -1786,6 +1810,209 @@ static void LongRoutine (Node* N, Node* To)
     StorePart (To, 2);
 }
 
+/* ---- shifts of longs by constants: whole bytes are moved, the rest goes bit by bit ---- */
+
+static Opnd PartOf (const Node* N, int Off)
+/* Two bytes of a long in memory with a fixed address */
+{
+    Opnd O;
+    if (N->Op == N_VREG) {
+        return StaticPlace (F->V[N->R].Loc, (int) N->V + Off);
+    }
+    O = AddrOpnd (N->A);
+    O.V += Off;
+    return O;
+}
+
+static int IsFixed (const Node* N)
+{
+    return N->Op == N_VREG ? !IsStackReg (N) : N->Op == N_LOAD && !N->Vol && IsStaticAddr (N->A);
+}
+
+static void Mem (iop_t Op, const Node* N, int Off, int M)
+{
+    Opnd O = PartOf (N, Off);
+    OpO (Op, &O, M);
+}
+
+static void Bits (nop_t Op, const Node* T, int K)
+/* K single steps in memory */
+{
+    for (; K > 0; --K) {
+        if (Op == N_SHL) {
+            Mem (I_ASL, T, 0, 2);
+            Mem (I_ROL, T, 2, 2);
+        } else {
+            if (Op == N_ASR) {
+                Mem (I_LDA, T, 2, 2);
+                Acc (I_ASL, 2);
+                Mem (I_ROR, T, 2, 2);
+            } else {
+                Mem (I_LSR, T, 2, 2);
+            }
+            Mem (I_ROR, T, 0, 2);
+        }
+    }
+}
+
+static void BitsFrom (int Left, const Node* T, int K)
+/* .. where the bits that come in are at the end of A */
+{
+    for (; K > 0; --K) {
+        Acc (Left ? I_ASL : I_LSR, 2);
+        Mem (Left ? I_ROL : I_ROR, T, Left ? 0 : 2, 2);
+        Mem (Left ? I_ROL : I_ROR, T, Left ? 2 : 0, 2);
+    }
+}
+
+static void SignOfHigh (const Node* S)
+/* A = 0 or -1 */
+{
+    Mem (I_LDA, S, 2, 2);
+    Acc (I_ASL, 2);
+    Op0 (I_TDC, 0, 0);
+    Imm (I_SBC, 0, 2);
+    Imm (I_EOR, 0xFFFF, 2);
+}
+
+static void ShiftLong (Node* N, Node* To)
+{
+    int K = (int) N->B->V;
+    nop_t Op = N->Op;
+    Node* T = To;
+    Node* S;                            /* where the value comes from */
+    int Same;                           /* .. it is where the result goes: X and Y are used */
+    if (Op != N_ROR && K >= 16) {
+        Node* A = LongOperand (N->A);
+        EvalLong (N8_Node (Op, 4, A, N->B), To);
+        return;
+    }
+    if (To->Op != N_VREG || IsStackReg (To)) {
+        T = Temp (4);
+    }
+    S = N->A;
+    if (!IsFixed (S) || (Op == N_ROR ? K < 5 || K > 28 : K < 6)) {
+        EvalLong (S, T);
+        S = T;
+    }
+    Same = S->Op == N_VREG && (S->R == T->R || labs ((long) F->V[S->R].Loc + S->V - F->V[T->R].Loc) < 4);
+    if (Same && ((S->R != T->R && F->V[S->R].Loc + S->V != F->V[T->R].Loc) || XBusy || YBusy || Reserved (&Now.X) || Reserved (&Now.Y))) {
+        Node* C = Temp (4);
+        EvalLong (S, C);
+        S = C;
+        Same = 0;
+    }
+    Flags = 0;
+    if (Op == N_ROR) {
+        int Way = K & 7, Bytes = K >> 3;                                /* the bits that are left: to the right .. */
+        if (Way > 4) {
+            Way -= 8;                                                   /* .. or to the left */
+            Bytes = (Bytes + 1) & 3;
+        }
+        if (Bytes == 2) {
+            Mem (I_LDA, S, 2, 2);
+            if (Same) {
+                Op0 (I_TAX, 2, 2);
+                Mem (I_LDA, S, 0, 2);
+                Mem (I_STA, T, 2, 2);
+                Mem (I_STX, T, 0, 0);
+            } else {
+                Mem (I_STA, T, 0, 2);
+                Mem (I_LDA, S, 0, 2);
+                Mem (I_STA, T, 2, 2);
+            }
+        } else if (Bytes) {
+            /* the two bytes in the middle stay together, the other two change their places */
+            if (Same) {
+                Mem (I_LDX, S, 1, 0);
+            } else {
+                Mem (I_LDA, S, 1, 2);
+                Mem (I_STA, T, Bytes == 1 ? 0 : 2, 2);
+            }
+            Mem (I_LDA, S, Bytes == 1 ? 0 : 3, 1);
+            Op0 (I_XBA, 1, 0);
+            Mem (I_LDA, S, Bytes == 1 ? 3 : 0, 1);
+            if (Bytes == 3) {
+                Op0 (I_XBA, 1, 0);                                      /* x << 8: the byte on top goes to the bottom */
+            }
+            Mem (I_STA, T, Bytes == 1 ? 2 : 0, 2);
+            if (Same) {
+                Mem (I_STX, T, Bytes == 1 ? 0 : 2, 0);
+            }
+        }
+        if (Way) {
+            Mem (I_LDA, T, Way > 0 ? 0 : 2, 2);
+            BitsFrom (Way < 0, T, Way < 0 ? -Way : Way);
+        }
+        if (Same) {
+            Lose (&Now.X);
+        }
+    } else if (K < 6) {
+        Bits (Op, T, K);
+    } else {
+        int Left = Op == N_SHL;                                         /* the word that the bits leave: 2 or 0 */
+        if (K >= 13) {
+            /* by 16, and back */
+            Mem (I_LDA, S, Left ? 0 : 2, 2);
+            if (Same) {
+                Op0 (I_TAX, 2, 2);
+            } else {
+                Mem (I_STA, T, Left ? 2 : 0, 2);
+            }
+            if (Op == N_ASR) {
+                SignOfHigh (S);
+            } else {
+                Op0 (I_TDC, 0, 0);
+            }
+            if (Same) {
+                Op0 (I_TAY, 2, 2);
+                Mem (I_LDA, S, Left ? 2 : 0, 2);
+                Mem (I_STX, T, Left ? 2 : 0, 0);
+                Mem (I_STY, T, Left ? 0 : 2, 0);
+                Lose (&Now.X);
+                Lose (&Now.Y);
+            } else {
+                Mem (I_STA, T, Left ? 0 : 2, 2);
+                Mem (I_LDA, S, Left ? 2 : 0, 2);
+            }
+            BitsFrom (!Left, T, 16 - K);
+        } else {
+            if (K < 8 && Same) {
+                Mem (I_LDA, S, Left ? 2 : 0, 2);                        /* the bits that come back */
+                Op0 (I_TAY, 2, 2);
+                Lose (&Now.Y);
+            }
+            Mem (I_LDA, S, 1, 2);
+            Mem (I_STA, T, Left ? 2 : 0, 2);
+            Mem (I_LDA, S, Left ? 0 : 2, 2);
+            Op0 (I_XBA, 0, 0);
+            Imm (I_AND, Left ? 0xFF00 : 0xFF, 2);
+            if (Op == N_ASR) {
+                Imm (I_EOR, 0x80, 2);
+                Op0 (I_SEC, 0, 0);
+                Imm (I_SBC, 0x80, 2);
+            }
+            Mem (I_STA, T, Left ? 0 : 2, 2);
+            if (K < 8) {
+                if (Same) {
+                    Op0 (I_TYA, 2, 2);
+                } else {
+                    Mem (I_LDA, S, Left ? 2 : 0, 2);
+                }
+                Op0 (I_XBA, 0, 0);                                      /* (the byte that went out, at the end where the bits leave) */
+                BitsFrom (!Left, T, 8 - K);
+            } else {
+                Bits (Op, T, K - 8);
+            }
+        }
+    }
+    KillReg (T->R);
+    SetA (0, 0);
+    if (T != To) {
+        EvalLong (T, To);
+    }
+}
+
 static void EvalLong (Node* N, Node* To)
 /* A long value to a long register, or to memory (LOAD) whose halves are operands without A */
 {
@@ -1793,7 +2020,6 @@ static void EvalLong (Node* N, Node* To)
     Node* Hi;
     int Old = TempUsed;
     Opnd O;
-    int I;
 
     if (N8_SameTree (N, To)) {
         return;
@@ -1933,63 +2159,9 @@ static void EvalLong (Node* N, Node* To)
             EvalLong (N8_Node (N_ASR, 4, T, N8_Const (K, 2)), To);
             break; }
 
-        case N_SHL: case N_SHR: case N_ASR: {
-            int K = (int) N->B->V;
-            Node* T = To;
-            Opnd OLo, OHi;
-            if (To->Op != N_VREG || IsStackReg (To)) {
-                T = Temp (4);
-            }
-            if (K >= 16) {
-                Node* A = LongOperand (N->A);
-                EvalLong (N8_Node (N->Op, 4, A, N->B), To);
-                break;
-            }
-            EvalLong (N->A, T);
-            if (K >= 6) {
-                Opnd Num;
-                memset (&Num, 0, sizeof (Num));
-                LoadIndex (N8_Const (K, 2), 1);
-                EvalA (RegPart (T, 0), 2);
-                if (XBusy) {
-                    OLo = StaticPlace (F->V[T->R].Loc, (int) T->V + 2);
-                    /* X is taken: the steps one by one */
-                    goto Single;
-                }
-                LoadIndex (RegPart (T, 2), 0);
-                Call (N->Op == N_SHL ? "n8lshlk" : N->Op == N_SHR ? "n8lshrk" : "n8lasrk");
-                ForgetAll ();
-                KillReg (T->R);
-                StorePart (T, 0);
-                Op0 (I_TXA, 2, 2);
-                Lose (&Now.A);
-                StorePart (T, 2);
-            } else {
-              Single:
-                OLo = StaticPlace (F->V[T->R].Loc, (int) T->V);
-                OHi = StaticPlace (F->V[T->R].Loc, (int) T->V + 2);
-                for (I = 0; I < K; ++I) {
-                    if (N->Op == N_SHL) {
-                        OpO (I_ASL, &OLo, 2);
-                        OpO (I_ROL, &OHi, 2);
-                    } else {
-                        if (N->Op == N_ASR) {
-                            OpO (I_LDA, &OHi, 2);
-                            Acc (I_ASL, 2);
-                            OpO (I_ROR, &OHi, 2);
-                        } else {
-                            OpO (I_LSR, &OHi, 2);
-                        }
-                        OpO (I_ROR, &OLo, 2);
-                    }
-                }
-                KillReg (T->R);
-                SetA (0, 0);
-            }
-            if (T != To) {
-                EvalLong (T, To);
-            }
-            break; }
+        case N_SHL: case N_SHR: case N_ASR: case N_ROR:
+            ShiftLong (N, To);
+            break;
 
         default:
             Internal ("n816: '%s': long operation %d", F->Name, N->Op);

@@ -64,7 +64,7 @@ void N8_Output (const struct SegContext* S);              /* write a function's 
 
 typedef enum {
     N_CONST, N_ADDR, N_VREG, N_LOAD, N_EXT, N_LO,
-    N_ADD, N_SUB, N_AND, N_OR, N_XOR, N_SHL, N_SHR, N_ASR, N_MUL, N_DIV, N_UDIV, N_MOD, N_UMOD, N_NEG, N_COM,
+    N_ADD, N_SUB, N_AND, N_OR, N_XOR, N_SHL, N_SHR, N_ASR, N_ROR, N_MUL, N_DIV, N_UDIV, N_MOD, N_UMOD, N_NEG, N_COM,
     N_EQ, N_NE, N_LT, N_GE, N_GT, N_LE, N_ULT, N_UGE, N_UGT, N_ULE
 } nop_t;
 #define IS_CMP(op)  ((op) >= N_EQ)

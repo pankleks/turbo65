@@ -1497,7 +1497,7 @@ void N8_ProgFrames (void)
         AddTextLine ("\t.exportzp\tzframe");
         AddTextLine ("\t.export\t\taframe");
         AddTextLine (".segment\t\"ZEROPAGE\": zeropage");
-        AddTextLine ("zframe:\t.res\t%d", ZTotal + (ZTotal == 0));
+        AddTextLine ("zframe:\t.res\t%d", ZTotal);
         AddTextLine (".segment\t\"BSS\"");
         AddTextLine ("aframe:\t.res\t%d", ATotal + (ATotal == 0));
     } else {

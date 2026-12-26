@@ -560,7 +560,7 @@ static void LoadIndexTo (Node* N, int Y, int Final)
                 break;
             default:                    /* + 1, 2 */
                 LoadIndex (N->A, Y);
-                Steps (Y ? I_INY : I_INX, Y ? I_DEY : I_DEX, N->B->V, 2);
+                Steps (Y ? I_INY : I_INX, Y ? I_DEY : I_DEX, N->B->V, Wide || !IsByteValue (N->A) ? 2 : 0);
                 break;
         }
     }

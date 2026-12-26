@@ -541,8 +541,8 @@ static int Transfer (const Ins* P, Bits* L)
         case I_TSB: case I_TRB: Use = A_; Def = NZ_; break;
         case I_INX: case I_DEX: Use = X_; Def = X_ | NZ_; break;
         case I_INY: case I_DEY: Use = Y_; Def = Y_ | NZ_; break;
-        case I_TAX:             Use = A_; Def = X_ | NZ_; break;
-        case I_TAY:             Use = A_; Def = Y_ | NZ_; break;
+        case I_TAX:             Use = 1 << L_AL | (P->X != 1 ? 1 << L_AH : 0); Def = X_ | NZ_; break;
+        case I_TAY:             Use = 1 << L_AL | (P->X != 1 ? 1 << L_AH : 0); Def = Y_ | NZ_; break;
         case I_TXA:             Use = X_; Def = DA_ | NZ_; break;
         case I_TYA:             Use = Y_; Def = DA_ | NZ_; break;
         case I_TXY:             Use = X_; Def = Y_ | NZ_; break;
@@ -565,7 +565,7 @@ static int Transfer (const Ins* P, Bits* L)
         int Writes = P->Op == I_STA || P->Op == I_STX || P->Op == I_STY || P->Op == I_STZ ||
                      (Mem && (P->Op == I_INC || P->Op == I_DEC || (P->Op >= I_ASL && P->Op <= I_ROR)));
         if (Writes && !Needed) {
-            int W = P->Op == I_STX || P->Op == I_STY ? P->X : P->M;
+            int W = P->Op == I_STX || P->Op == I_STY ? P->X : P->LowOnly ? 1 : P->M;
             int N0 = P->Mode == AM_MEM ? BitOf (P, 0) : -1;
             int N1 = P->Mode == AM_MEM ? BitOf (P, 1) : -1;
             Needed = N0 < 0 || HAS (L, N0) || (W == 2 && (N1 < 0 || HAS (L, N1)));
@@ -589,7 +589,7 @@ static int Transfer (const Ins* P, Bits* L)
     }
     if (Mem) {
         int Index = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_STX || P->Op == I_STY || P->Op == I_CPX || P->Op == I_CPY;
-        int W = Index ? P->X : P->M;
+        int W = Index ? P->X : P->LowOnly ? 1 : P->M;
         if (P->Mode == AM_IND || P->Mode == AM_INDY) {
             UseMem (L, P, 2);
         } else if (P->Mode == AM_MEM) {
@@ -885,10 +885,24 @@ static int Relax (void)
             continue;
         }
         L = In[I + 1];
+        if (P->Op == I_STA) {
+            int N = P->Mode == AM_MEM ? BitOf (P, 1) : -1;
+            if (N >= 0 && !HAS (&L, N)) {
+                P->M = 0;
+                P->LowOnly = 1;
+                Change = 1;
+            }
+            continue;
+        }
         if (HAS (&L, L_AH)) {
             continue;
         }
         switch (P->Op) {
+            case I_TXA: case I_TYA:
+                if (HAS (&L, L_NZ)) {
+                    continue;
+                }
+                break;
             case I_AND:
                 if (HAS (&L, L_NZ) && (Mem || P->Sym || P->V < 0 || P->V > 0xFF || SignUsed (I + 1, 0))) {
                     continue;
@@ -900,11 +914,16 @@ static int Relax (void)
                 }
                 break;
             case I_ORA: case I_EOR:
-                if (HAS (&L, L_NZ) || Mem || P->Sym) {
+                if (HAS (&L, L_NZ) || (P->Mode == AM_IMM && P->Sym)) {
                     continue;
                 }
                 break;
-            case I_ADC: case I_SBC: case I_ASL: case I_ROL:
+            case I_ADC: case I_SBC:
+                if (HAS (&L, L_NZ) || HAS (&L, L_C) || (P->Mode == AM_IMM && P->Sym)) {
+                    continue;
+                }
+                break;
+            case I_ASL: case I_ROL:
                 if (HAS (&L, L_NZ) || HAS (&L, L_C) || Mem || P->Sym) {
                     continue;
                 }

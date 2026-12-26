@@ -463,7 +463,7 @@ void Compile (const char* FileName)
         DefineNumericMacro ("__STDC_NO_VLA__", 1);
     }
 
-    N8_FileName = FileName;
+    N8_SetFile (FileName);
 
     /* Create the base lexical level */
     EnterGlobalLevel ();

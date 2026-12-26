@@ -40,6 +40,7 @@
 
 /* common */
 #include "check.h"
+#include "version.h"
 #include "xmalloc.h"
 
 /* cc65 */
@@ -58,6 +59,18 @@ const char** N8_ProgFiles = 0;
 int N8_ProgIn = 0;
 const char* N8_ProgOut = 0;
 const char* N8_FileName = "";
+
+void N8_SetFile (const char* Name)
+/* (one word in the lines above) */
+{
+    char* N = xstrdup (Name);
+    N8_FileName = N;
+    for (; *N; ++N) {
+        if (*N == ' ' || *N == '\r' || *N == '\n') {
+            *N = '?';
+        }
+    }
+}
 int         N8_ZPSize = 80;
 int         N8_DumpTrees = 0;
 
@@ -383,8 +396,17 @@ typedef struct { char Kind; char* File; char* Name; char* Sizes; char* Third; in
 static char** Escaped;                  /* names of data whose addresses are used, or that assembly files know */
 static int EscapedCount, EscapedMax;
 
+static uint32_t Mix (uint32_t H, const char* T)
+{
+    for (; *T; ++T) {
+        H = (H ^ (unsigned char) *T) * 0x01000193;
+    }
+    return H;
+}
+
 static char** Vars;                     /* the variables of the C files */
 static int VarCount;
+static uint32_t InfoHash = 0x811C9DC5;  /* of all that was read */
 
 static void AddEscaped (const char* Name)
 {
@@ -419,6 +441,7 @@ static void Load (void)
         Cur = -1;
         while (fgets (Buf, sizeof (Buf), In)) {
             char* L = Buf;
+            InfoHash = Mix (InfoHash, Buf);
             char Kind = *Word (&L);
             PFn* F;
             switch (Kind) {
@@ -1266,14 +1289,53 @@ void N8_Finish (void)
     N8_Outline ();
 }
 
+static const char* Marker (const char* File)
+/* The symbol that a C file defines when it is compiled for this program */
+{
+    static char Buf[80];
+    const char* Base = File;
+    const char* T;
+    int I;
+    for (T = File; *T; ++T) {
+        if (*T == '/' || *T == '\\' || *T == ':') {
+            Base = T + 1;
+        }
+    }
+    sprintf (Buf, "__N8_%.40s", Base);
+    for (I = 0; Buf[I]; ++I) {
+        if (strchr ("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz", Buf[I]) == 0) {
+            Buf[I] = '_';
+        }
+    }
+    sprintf (Buf + I, "_%08" PRIX32, Mix (Mix (InfoHash, File), GetVersionAsString ()) + N8_ZPSize);
+    return Buf;
+}
+
 void N8_ProgFrames (void)
-/* The two areas are defined in main's file */
+/* The two areas are defined in main's file.
+**
+** All C files must be compiled with the same information about the same files, for the same areas, otherwise they do not agree about
+** where the variables and arguments are. So the linker checks it: each file defines a symbol with a number made from all of that, and
+** main's file needs the symbols of all of them, the others that of main's file.
+*/
 {
     PFn* M;
+    int I, J;
     if (N8_ProgIn == 0) {
         return;
     }
     M = Known ("main");
+    AddTextLine ("\t.export\t\t%s: absolute = 1", Marker (N8_FileName));
+    if (M && strcmp (M->File, N8_FileName) != 0) {
+        AddTextLine ("\t.forceimport\t%s", Marker (M->File));
+    }
+    for (I = 0; M && strcmp (M->File, N8_FileName) == 0 && I < PCount; ++I) {
+        for (J = 0; J < I && !(P[J].Name && strcmp (P[J].File, P[I].File) == 0); ++J) {
+        }
+        if (J == I && P[I].Name && strcmp (P[I].File, N8_FileName) != 0) {
+            AddTextLine ("\t.forceimport\t%s", Marker (P[I].File));
+        }
+    }
     if (M && strcmp (M->File, N8_FileName) == 0) {
         AddTextLine ("\t.exportzp\tzframe");
         AddTextLine ("\t.export\t\taframe");

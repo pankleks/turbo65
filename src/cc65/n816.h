@@ -363,6 +363,7 @@ extern const char** N8_ProgFiles;                       /* --program-info */
 extern int         N8_ProgIn;                           /* .. how many */
 extern const char* N8_ProgOut;                          /* --program-info-out */
 extern const char* N8_FileName;
+void N8_SetFile (const char* Name);
 extern int         N8_ZPSize;                           /* --zp-frame */
 extern int         N8_DumpTrees;
 void  N8_ProgFn (Fn* F);                                /* set Fast ... ABase */

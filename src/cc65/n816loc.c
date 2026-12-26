@@ -311,6 +311,12 @@ static void Analyze (void)
         }
         xfree (Live);
     }
+    if (F->SetJmp) {                                    /* nothing shares a place, and all of them live over the calls */
+        memset (Inter, 0xFF, F->VCount * Words * 4 + 4);
+        for (R = 0; R < F->VCount; ++R) {
+            F->V[R].Cross = F->Rec == REC_NO ? CROSS_CALL : CROSS_CALL | CROSS_REENTER;
+        }
+    }
 }
 
 static int Overlap (int R, int OnStack, int Loc)

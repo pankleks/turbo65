@@ -44,7 +44,7 @@ static int WeightOf (const Fn* F)
 {
     int I, J, Sum = 0, Bad = 0;
     const Sym8* S;
-    if (F->Variadic || F->HasAsm || F->IsMain || F->VArgBase >= 0) {
+    if (F->Variadic || F->HasAsm || F->IsMain || F->VArgBase >= 0 || N8_HasSetjmp (F)) {
         return -1;
     }
     for (S = F->Locals; S; S = S->Next) {

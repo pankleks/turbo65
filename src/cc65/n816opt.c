@@ -1939,6 +1939,27 @@ static void AllUseMemory (int Set)
     }
 }
 
+int N8_IsSetjmp (const char* Name)
+{
+    return Name && strcmp (Name, "___setjmp") == 0;
+}
+
+int N8_HasSetjmp (const Fn* F)
+/* Does it call setjmp? Such a function goes on behind that call once more, after any later call in it, and no way that the statements show
+** leads there. So its variables all stay in memory as if their address were used, none shares its place with another one, nothing is
+** kept from one statement to a later one, and it is not copied into its callers.
+*/
+{
+    int I;
+    for (I = 0; I < F->StCount; ++I) {
+        const Stmt* S = F->St[I];
+        if ((S->Op == S_CALL && S->S && N8_IsSetjmp (S->S->Name)) || (S->Op == S_ASM && strstr (S->Text, "___setjmp"))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void Promote (void)
 /* Automatic variables that are only read and written directly become registers, also single members of a struct. Static variables
 ** of the function too, if it always writes them before it reads them.
@@ -1984,7 +2005,7 @@ static void Promote (void)
                 }
             }
         }
-        if (F->Variadic && A->S->Param) {
+        if (F->SetJmp || (F->Variadic && A->S->Param)) {
             A->S->Taken = 1;
         }
     }
@@ -3032,6 +3053,7 @@ void N8_Optimize (Fn* Func)
 {
     int I, J;
     F = Func;
+    F->SetJmp = N8_HasSetjmp (F);
     for (I = 0; I < F->VCount; ++I) {
         Full (F->V[I].Size, &F->V[I].Min, &F->V[I].Max);
     }
@@ -3039,6 +3061,10 @@ void N8_Optimize (Fn* Func)
     CleanJumps ();
     Promote ();
     Clean ();
+    if (F->SetJmp) {
+        VolatileReads ();
+        return;
+    }
     for (J = 0; J < 50 && IS_FAST (F); ++J) {
         for (I = 0; I < 200 && Rotate (); ++I) {
         }

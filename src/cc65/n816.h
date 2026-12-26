@@ -231,6 +231,7 @@ struct Fn {
     int             RetSize, RetUns;
     int             RetLab;
     int             Variadic, HasAsm, IsMain, IsStatic;
+    int             SetJmp;             /* it calls setjmp: see N8_HasSetjmp */
     Sym8*           Locals;             /* automatic variables, the newest first */
     Stmt**          St;
     int             StCount, StMax;
@@ -288,6 +289,8 @@ Node* N8_Simplify (Node* N);
 void  N8_Range (const Node* N, long* Min, long* Max);   /* of the value, seen as a signed number */
 int   N8_SameTree (const Node* A, const Node* B);
 int   N8_HasLoad (const Node* N, int VolatileOnly);
+int   N8_HasSetjmp (const Fn* F);
+int   N8_IsSetjmp (const char* Name);
 int   N8_WaysIn (const Fn* F, int From, int To);
 int   N8_IsCPointer (const Fn* F, const Node* N);
 long  N8_StepOf (const Node* N);

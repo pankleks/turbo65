@@ -49,6 +49,9 @@ static int Moves (const Ins* P)
     if (P->Op == I_LABEL || P->Op == I_ASM || P->Op == I_ADDR || P->Op == I_JMPX || (P->Op >= I_BRA && P->Op <= I_BVS)) {
         return 0;
     }
+    if (P->Op == I_JSR && N8_IsSetjmp (P->Sym)) {
+        return 0;                       /* (longjmp would lead into a routine that is over) */
+    }
     return P->Sym == 0 || (P->Sym[0] != 'M' && P->Sym[0] != 'L');       /* (names that only the function knows) */
 }
 

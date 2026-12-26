@@ -61,4 +61,9 @@ irq:    pha
         tax
         pla
         rti
-@go:    jmp     (handler)
+@go:    lda     handler+1               ; (JMP (handler) is wrong on a 6502 if it lies at the end of a page)
+        pha
+        lda     handler
+        pha
+        php
+        rti

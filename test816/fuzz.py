@@ -826,7 +826,7 @@ def program(gen, g):
             o.append(proto(f, g) + ' {')
             for v, t in f.decl: o.append('    %s%s %s;' % ('static ' if v in f.statics else '', T[t], v))
             for v, t in f.pdecl: o.append('    %s *%s;' % (T.get(t, 'st'), v))
-            for v, t, k in f.larr: o.append('    %s %s[%d];' % (T[t], v, k + (300 // SIZE[t] if gen.odd and f.no % 2 else 0)))       # (more than 256 bytes on the stack)
+            for v, t, k in f.larr: o.append('    %s %s[%d];' % (T[t], v, k + (300 // SIZE[t] if gen.odd and f.no % 2 and not f.pure else 0)))       # (more than 256 bytes on the stack)
             for k, s in enumerate(f.body):
                 if k == f.top and f.again:              # (perhaps itself) called again, in part through a pointer
                     see = [x for x in gen.fns if not x.static or x.part == p]
@@ -902,6 +902,7 @@ def config(cc, target):
     """the target's .cfg (8 bits: the program ends below IO) with memory for arrays at both ends"""
     c = open(cc + '/cfg/%s.cfg' % target).read()
     c = c.replace('start = $0200, size = $FFC0 - $0200 - __STACKSIZE__;', 'start = $0400, size = %s - $0400 - __STACKSIZE__;\n    LOW: file = "", start = $0200, size = $0200;\n    HIGH: file = "", start = $FDC0, size = $0200;' % ('$FDC0' if target == 'sim816' else '$D080'))
+    c = c.replace('value = $0800', 'value = $1800')           # (some functions of the new programs have large frames)
     return c.replace('FEATURES {', 'SEGMENTS {\n    LOW: load = LOW, type = bss, optional = yes;\n    HIGH: load = HIGH, type = bss, optional = yes;\n}\nFEATURES {')
 
 def run_cc(parts, d, cc, cpu, opts, tag, gen):

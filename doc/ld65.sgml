@@ -123,7 +123,8 @@ Here is a description of all of the command-line options:
   earlier, because the linker has already handled them. Library groups are
   a solution for this problem, because the linker will search repeatedly
   through all libraries specified in the group, until all possible open
-  symbol references have been satisfied.
+  symbol references have been satisfied. If more than one of them has a symbol,
+  the first one is used.
 
 
   <tag><tt>-), --end-group</tt></tag>

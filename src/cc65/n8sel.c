@@ -1756,6 +1756,16 @@ static void Put (const Dest* D, int K, Node* T)
     if (D->R >= 0 && F->V[D->R].Loc < 0) {
         return;
     }
+    if (To < 0 && D->R >= 0 && T->Op == N_VREG && LaneReg (T->R, T->V) < 0 && F->V[T->R].Loc >= 0 && F->V[T->R].OnStack == F->V[D->R].OnStack &&
+        F->V[T->R].Loc + T->V == F->V[D->R].Loc + K && T->V < F->V[T->R].Bytes) {
+        int H[3];                       /* it is at that place already, with another name */
+        for (R = 0; R < 3; ++R) { H[R] = Holds (R, T); }
+        KillLane (D->R, K);
+        for (R = 0; R < 3; ++R) {
+            if (H[R]) { AddTree (R, S); }
+        }
+        return;
+    }
     if (To > REG_A) {                   /* X or Y */
         int64_t Step = T->Op == N_ADD && T->B->Op == N_CONST && N8_SameTree (T->A, S) ? (signed char) T->B->V : 0;
         if (Step && Step >= -3 && Step <= 3 && Now.R[To].Var == D->R + 1 && !Holds (REG_A, T)) {

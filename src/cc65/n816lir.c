@@ -1670,6 +1670,23 @@ static void Modes (void)
     xfree (Depth);
 }
 
+static int Positions (const Fn* F, int* Pos)
+/* Of all instructions; returns the size of the function */
+{
+    int I, P = 0;
+    for (I = 0; I < F->ICount; ++I) {
+        Pos[I] = P;
+        P += Length (&F->I[I], F->I[I].M == 2);
+        if (F->I[I].Op == I_ASM) {
+            P += (int) strlen (F->I[I].Sym);
+        }
+        if (F->I[I].Far) {
+            P += F->I[I].Op == I_BRA ? 1 : 3;
+        }
+    }
+    return P;
+}
+
 static int FarBranches (void)
 /* Branches that do not reach their target. Returns the size of the function */
 {
@@ -1681,19 +1698,8 @@ static int FarBranches (void)
     FindLabels ();
     Pos = xmalloc ((F->ICount + 1) * sizeof (int));
     do {
-        int P = 0;
         Change = 0;
-        for (I = 0; I < F->ICount; ++I) {
-            Pos[I] = P;
-            P += Length (&F->I[I], F->I[I].M == 2);
-            if (F->I[I].Op == I_ASM) {
-                P += (int) strlen (F->I[I].Sym);
-            }
-            if (F->I[I].Far) {
-                P += F->I[I].Op == I_BRA ? 1 : 3;
-            }
-        }
-        Size = P;
+        Size = Positions (F, Pos);
         for (I = 0; I < F->ICount; ++I) {
             Ins* K = &F->I[I];
             if (IsBranch (K) && !K->Far && !(N8_Byte && !N8_CMOS && K->Op == I_BRA)) {
@@ -1707,6 +1713,44 @@ static int FarBranches (void)
     } while (Change);
     xfree (Pos);
     return Size;
+}
+
+static void ShareJumps (const Fn* F)
+/* 8-bit CPUs: a branch that does not reach its target goes to a JMP nearby that leads there. (V: the label of that JMP) */
+{
+    int I, J;
+    int* Pos = xmalloc ((F->ICount + 1) * sizeof (int));
+    int New = 0;                        /* (labels belong to the function, and it is complete) */
+    Positions (F, Pos);
+    for (I = 0; I < F->ICount; ++I) {
+        if (F->I[I].Op == I_LABEL && F->I[I].L > New) {
+            New = F->I[I].L;
+        }
+    }
+    for (I = 0; I < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        int Best = 116;
+        Ins* To = 0;
+        if (!IsBranch (P) || P->Op == I_BRA || !P->Far || P->V) {
+            continue;
+        }
+        for (J = 0; J < F->ICount; ++J) {
+            Ins* K = &F->I[J];
+            int D = Pos[J] > Pos[I] ? Pos[J] - Pos[I] : Pos[I] - Pos[J];
+            if (J != I && IsBranch (K) && K->L == P->L && (K->Far || (K->Op == I_BRA && !N8_CMOS)) && D < Best) {
+                Best = D;
+                To = K;
+            }
+        }
+        if (To) {
+            if (To->V == 0) {
+                To->V = ++New;
+            }
+            P->L = (int) To->V;
+            P->Far = 0;
+        }
+    }
+    xfree (Pos);
 }
 
 static void Tests (void)
@@ -1920,6 +1964,7 @@ void N8_Print (const Fn* Fu, FILE* Out)
     int I, M = Fu->EntryM, X = Fu->EntryX;
     if (N8_Byte) {
         M = X = 0;
+        ShareJumps (Fu);
     } else {
         fprintf (Out, "\t.a%d\n\t.i%d\n", 8 * M, 8 * X);
     }
@@ -1975,9 +2020,15 @@ void N8_Print (const Fn* Fu, FILE* Out)
         }
         if (IsBranch (P)) {
             if (P->Op == I_BRA && (P->Far || (N8_Byte && !N8_CMOS))) {
+                if (P->V) {
+                    fprintf (Out, "%s:\n", LocalLabelName ((unsigned) P->V));
+                }
                 fprintf (Out, "\tjmp\t%s\n", LocalLabelName (P->L));
             } else if (P->Far) {
                 fprintf (Out, "\t%s\t*+5\n", Names[InverseBranch (P->Op)]);
+                if (P->V) {
+                    fprintf (Out, "%s:\n", LocalLabelName ((unsigned) P->V));
+                }
                 fprintf (Out, "\tjmp\t%s\n", LocalLabelName (P->L));
             } else {
                 fprintf (Out, "\t%s\t%s\n", Names[P->Op], LocalLabelName (P->L));

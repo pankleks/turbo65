@@ -475,9 +475,10 @@ static void Acc (iop_t Op)
     if ((Op == I_INC || Op == I_DEC) && !N8_CMOS) {
         Op0 (I_CLC);
         Emit (I_ADC, AM_IMM)->V = Op == I_INC ? 1 : 0xFF;
-        return;
+    } else {
+        Emit (Op, AM_ACC);
     }
-    Emit (Op, AM_ACC);
+    Now.R[REG_A].N = Now.R[REG_A].Var = 0;
 }
 
 static void Imm (iop_t Op, int64_t V)
@@ -1984,15 +1985,17 @@ static void NewA (void)
 }
 
 static void WideTo (Node* N, Dest* D)
-/* .. with no other operations behind it */
+/* .. with no other operations behind it. The temporary bytes for it are free again */
 {
     Post Old[POSTS];
     int Count = PostCount;
+    Mark M = Begin ();
     memcpy (Old, Posts, sizeof (Old));
     PostCount = 0;
     Wide (N, D);
     memcpy (Posts, Old, sizeof (Old));
     PostCount = Count;
+    End (M, 0);
 }
 
 static Node* WideTemp (Node* N, int Size)

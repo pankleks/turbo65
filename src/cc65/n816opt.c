@@ -2167,6 +2167,68 @@ static int Addresses (void)
     return Change;
 }
 
+static int Copies (void)
+/* A register that is only a copy of another one: the other one instead, if it does not change as long as the copy is needed. (Often
+** the parameters of functions that have been put into this one.) The liveness is up to date
+*/
+{
+    int I, B, R, Change = 0, Words = (F->VCount + 31) / 32 + 1;
+    int* Defs = xmalloc ((F->VCount + 1) * sizeof (int));
+    int* Of = xmalloc ((F->VCount + 1) * sizeof (int));         /* the original of each copy, -1: it is none */
+    char* HasCopy = xmalloc (F->VCount + 1);
+    unsigned* Live = xmalloc (Words * 4);
+    memset (Defs, 0, (F->VCount + 1) * sizeof (int));
+    memset (HasCopy, 0, F->VCount + 1);
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->R >= 0) {
+            ++Defs[F->St[I]->R];
+        }
+    }
+    for (R = 0; R < F->VCount; ++R) {
+        Of[R] = -1;
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        const Stmt* S = F->St[I];
+        if (S->Op == S_ASSIGN && S->A->Op == N_VREG && S->A->R != S->R && Defs[S->R] == 1 && !F->V[S->R].Param &&
+            F->V[S->R].Size == F->V[S->A->R].Size && !BIT_GET (N8_Blocks[0].In, S->R)) {
+            Of[S->R] = S->A->R;
+            HasCopy[S->A->R] = 1;
+        }
+    }
+    for (B = 0; B < N8_BlockCount; ++B) {
+        memcpy (Live, N8_Blocks[B].Out, Words * 4);
+        for (I = N8_Blocks[B].End - 1; I >= N8_Blocks[B].First; --I) {
+            const Stmt* S = F->St[I];
+            if (S->R >= 0) {
+                if (HasCopy[S->R]) {
+                    for (R = 0; R < F->VCount; ++R) {
+                        if (Of[R] == S->R && BIT_GET (Live, R)) {
+                            Of[R] = -1;
+                        }
+                    }
+                }
+                BIT_CLR (Live, S->R);
+            }
+            N8_StNoteUses (S, Live, 0);
+        }
+    }
+    for (R = 0; R < F->VCount; ++R) {
+        if (Of[R] >= 0 && Of[Of[R]] < 0) {              /* (a copy of a copy: the next time) */
+            for (I = 0; I < F->StCount; ++I) {
+                if (N8_StUses (F->St[I], R)) {
+                    StReplace (F->St[I], R, N8_Reg (F, Of[R]));
+                    Change = 1;
+                }
+            }
+        }
+    }
+    xfree (Defs);
+    xfree (Of);
+    xfree (HasCopy);
+    xfree (Live);
+    return Change;
+}
+
 static int Forward (void)
 /* A value used once goes to its place of use; copies and constants replace the register that holds them */
 {
@@ -2196,6 +2258,10 @@ static int Forward (void)
         }
     }
     N8_Liveness (F);
+    if (Copies ()) {
+        Change = 1;
+        N8_Liveness (F);
+    }
     for (B = 0; B < N8_BlockCount; ++B) {
         const Block* K = &N8_Blocks[B];
         for (I = K->First; I < K->End; ++I) {

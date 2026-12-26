@@ -4,7 +4,7 @@ ifneq ($(SILENT),s)
     $(info Using Makefile: $(realpath $(firstword $(MAKEFILE_LIST))) $(MAKECMDGOALS))
 endif
 
-.PHONY: all mostlyclean clean install zip avail unavail bin lib doc html info samples test util checkstyle check checkprefix
+.PHONY: all mostlyclean clean install zip avail unavail bin lib doc html info samples test test816 util checkstyle check checkprefix
 
 .SUFFIXES:
 
@@ -91,6 +91,14 @@ sorted:
 # check that no modules use "sp", requires the binaries to be built first
 checksp:
 	@$(MAKE) -C .github/checks --no-print-directory $@
+
+# runs the tests for the 65816 code generator, requires python3 and gcc or clang
+test816: bin
+	@$(MAKE) -C libsrc               --no-print-directory n816
+	@$(MAKE) -C libsrc               --no-print-directory sim816
+	@$(MAKE) -C libsrc               --no-print-directory sim65c02
+	@$(MAKE) -C libsrc               --no-print-directory none
+	@python3 test816/run.py $(if $(JOBS),--jobs $(JOBS))
 
 # runs regression tests, requires libtest target libraries
 test:

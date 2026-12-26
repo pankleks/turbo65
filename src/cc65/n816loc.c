@@ -20,11 +20,11 @@ static Fn* F;                           /* the function in work */
 /*               operations that are routines get a statement                 */
 /*****************************************************************************/
 
-int N8_MulDigits (unsigned long C, int Size, signed char* D)
+int N8_MulDigits (uint64_t C, int Size, signed char* D)
 /* C as a sum of powers of two with signs, D[i] = -1, 0, 1. Returns how many are not 0 */
 {
     int I, N = 0;
-    long V = Size == 2 ? (long) (short) C : (long) (int) C;
+    int64_t V = Size == 2 ? (int64_t) (short) C : (int64_t) (int) C;
     for (I = 0; I < 33; ++I) {
         D[I] = 0;
         if (V & 1) {
@@ -91,7 +91,7 @@ static Node* Before (int* At, Node* N)
 /* The value goes to a register in a statement of its own */
 {
     Stmt* S = N8_NewStmt (S_ASSIGN);
-    long Min, Max;
+    int64_t Min, Max;
     N8_Range (N, &Min, &Max);
     S->R = N8_NewReg (F, N->Size);
     F->V[S->R].Min = Min;
@@ -215,7 +215,7 @@ static void ApartFrom (int R, const Node* N)
     }
 }
 
-static void AddWeights (const Node* N, long W)
+static void AddWeights (const Node* N, int64_t W)
 {
     if (N == 0) {
         return;
@@ -254,7 +254,7 @@ static void Analyze (void)
     for (B = 0; B < N8_BlockCount; ++B) {
         const Block* K = &N8_Blocks[B];
         unsigned* Live = xmalloc (Words * 4);
-        long W = 1;
+        int64_t W = 1;
         for (I = 0; I < K->Depth && I < 5; ++I) {
             W *= 5;
         }
@@ -353,7 +353,7 @@ static int ByWeight (const void* A, const void* B)
 {
     const VReg* X = &F->V[*(const int*) A];
     const VReg* Y = &F->V[*(const int*) B];
-    long D = (Y->Weight + Y->Guest) * 4 / Y->Size - (X->Weight + X->Guest) * 4 / X->Size;
+    int64_t D = (Y->Weight + Y->Guest) * 4 / Y->Size - (X->Weight + X->Guest) * 4 / X->Size;
     return D > 0 ? 1 : D < 0 ? -1 : *(const int*) A - *(const int*) B;
 }
 

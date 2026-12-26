@@ -209,14 +209,14 @@ static void ToLabel (int L)
 /*                                instructions                               */
 /*****************************************************************************/
 
-typedef struct { iam_t Mode; const char* Sym; long V; int Zp, Vol; } Opnd;
+typedef struct { iam_t Mode; const char* Sym; int64_t V; int Zp, Vol; } Opnd;
 
 static int ByteIndex;                   /* chars go to X and Y with LDX of 8 bits, not through A */
 
 static int IsByteValue (const Node* N)
 /* 0 to 255? */
 {
-    long Min, Max;
+    int64_t Min, Max;
     N8_Range (N, &Min, &Max);
     return Min >= 0 && Max <= 255;
 }
@@ -270,14 +270,14 @@ static void Acc (iop_t Op, int M)
     Emit0 (Op, AM_ACC, M, 0);
 }
 
-static void Imm (iop_t Op, long V, int M)
+static void Imm (iop_t Op, int64_t V, int M)
 {
     int Index = Op == I_LDX || Op == I_LDY || Op == I_CPX || Op == I_CPY;
     Ins* I = Emit0 (Op, AM_IMM, Index ? 0 : M, Index && (V & 0xFF00) ? 2 : 0);
     I->V = V & 0xFFFF;
 }
 
-static void ImmIndex (iop_t Op, long V, const Reg* R)
+static void ImmIndex (iop_t Op, int64_t V, const Reg* R)
 /* CPX, CPY: X and Y as wide as what they hold */
 {
     Imm (Op, V, 0);
@@ -384,8 +384,8 @@ static Node* Temp (int Size)
         if ((TempUsed & (Bits << I)) == 0) {
             TempUsed |= Bits << I;
             F->V[R].Loc = LOC_SCRATCH + SCRATCH_VARS + 2 * I;
-            F->V[R].Min = Size == 4 ? -2147483648L : -32768L;
-            F->V[R].Max = Size == 4 ? 2147483647L : 32767L;
+            F->V[R].Min = Size == 4 ? -INT64_C (2147483648) : -INT64_C (32768);
+            F->V[R].Max = Size == 4 ? INT64_C (2147483647) : INT64_C (32767);
             /* (what was known of this place is gone) */
             for (I = 0; I < F->VCount - 1; ++I) {
                 if (!F->V[I].OnStack && F->V[I].Loc >= 0 && F->V[I].Loc < F->V[R].Loc + Size && F->V[R].Loc < F->V[I].Loc + F->V[I].Size) {
@@ -437,13 +437,13 @@ static int XLoadable (Node* N)
     }
 }
 
-static int IsSmallStep (long V)
+static int IsSmallStep (int64_t V)
 {
     V = (short) V;
     return V >= -2 && V <= 2;
 }
 
-static void Steps (iop_t Inc, iop_t Dec, long V, int X)
+static void Steps (iop_t Inc, iop_t Dec, int64_t V, int X)
 {
     for (V = (short) V; V > 0; --V) {
         Op0 (Inc, 0, X);
@@ -453,16 +453,16 @@ static void Steps (iop_t Inc, iop_t Dec, long V, int X)
     }
 }
 
-static int StepFrom (const Reg* R, const Node* N, long* Step)
+static int StepFrom (const Reg* R, const Node* N, int64_t* Step)
 /* Is the value only 1 or 2 away from what the register holds? */
 {
     int I;
     const Node* Base = N->Op == N_ADD && N->B->Op == N_CONST ? N->A : N;
-    long Off = Base == N ? 0 : N->B->V;
+    int64_t Off = Base == N ? 0 : N->B->V;
     for (I = 0; I < R->N; ++I) {
         const Node* T = R->T[I];
         const Node* TB = T->Op == N_ADD && T->B->Op == N_CONST ? T->A : T;
-        long TO = TB == T ? 0 : T->B->V;
+        int64_t TO = TB == T ? 0 : T->B->V;
         if (R->W[I] != 2) {
             continue;
         }
@@ -478,7 +478,7 @@ static int StepFrom (const Reg* R, const Node* N, long* Step)
     return 0;
 }
 
-static Opnd NumOpnd (long V, iam_t Mode)
+static Opnd NumOpnd (int64_t V, iam_t Mode)
 {
     Opnd O;
     memset (&O, 0, sizeof (O));
@@ -500,7 +500,7 @@ static void LoadIndexTo (Node* N, int Y, int Final)
 {
     Reg* R = Y ? &Now.Y : &Now.X;
     Reg* Other = Y ? &Now.X : &Now.Y;
-    long Step;
+    int64_t Step;
     Opnd O;
     int Wide = IsByteValue (N) || (Final && IsByteValue (N8_Reg (F, Final - 1))) ? 0 : 2;
     if (Holds (R, N, 2)) {
@@ -610,7 +610,7 @@ static int IndexedOK (const Node* N)
 ** N8_StepOf, so if V is less than that, T cannot be less than V.
 */
 {
-    long Min, Max, Step;
+    int64_t Min, Max, Step;
     if (!IsStaticAddr (N->B)) {
         return 0;
     }
@@ -633,7 +633,7 @@ static int IsZpReg (const Node* N)
 static int SmallOffset (const Node* N)
 /* value + constant that the CPU may add: the value is the address - the constant */
 {
-    long Min, Max;
+    int64_t Min, Max;
     if (N->Op != N_ADD || N->B->Op != N_CONST) {
         return 0;
     }
@@ -647,7 +647,7 @@ static int SmallOffset (const Node* N)
 static int IndirectOK (const Node* P, const Node* I)
 /* (P),y with I in Y: P is the address - I */
 {
-    long Min, Max;
+    int64_t Min, Max;
     if (!IsZpReg (P)) {
         return 0;
     }
@@ -655,7 +655,7 @@ static int IndirectOK (const Node* P, const Node* I)
     return Min >= 0 && (Max <= LOWEST || N8_IsCPointer (F, P));
 }
 
-static int StackIndex (const Node* N, long* Off)
+static int StackIndex (const Node* N, int64_t* Off)
 /* Address index + array on the C stack: Y gets the distance from c_sp, that is a small number whatever the index is */
 {
     if (N->Op == N_ADD && IsStackSym (N->B)) {
@@ -689,7 +689,7 @@ static int AddrKind (Node* A)
     return XLoadable (A) ? 2 : 0;
 }
 
-static Opnd StackOpnd (long Off)
+static Opnd StackOpnd (int64_t Off)
 /* Memory on the C stack */
 {
     Opnd O;
@@ -705,7 +705,7 @@ static Opnd Addr (Node* A, int OnlyX)
 /* The operand for memory at the address; may use A if AddrKind is 0. OnlyX: 1 = no Y, 2 = no (zp) */
 {
     Opnd O;
-    long Off;
+    int64_t Off;
     if (A->Op == N_CONST) {
         return NumOpnd (A->V, AM_MEM);
     }
@@ -920,7 +920,7 @@ static void Bool (Node* N)
         return;
     }
     if (N->Op == N_NE && B->Op == N_CONST && B->V == 0) {
-        long Min, Max;
+        int64_t Min, Max;
         N8_Range (A, &Min, &Max);
         if (A->Size == 2 && Min >= 0 && Max <= 1) {
             EvalA (A, 2);
@@ -951,7 +951,7 @@ static void Bool (Node* N)
     }
 }
 
-static void ShiftWord (nop_t Shift, int K, int Need, long Min, long Max)
+static void ShiftWord (nop_t Shift, int K, int Need, int64_t Min, int64_t Max)
 /* Shift of A by a constant; Min: the smallest result of a shift to the left; Max: the largest value that goes to the right, -1 = not known */
 {
     int I;
@@ -987,7 +987,7 @@ static void ShiftWord (nop_t Shift, int K, int Need, long Min, long Max)
             Imm (I_AND, 0xFFFF >> K, 2);
             return;
         }
-        if ((K == 6 || K == 7) && Max >= 0 && Max < 1L << (8 + K)) {
+        if ((K == 6 || K == 7) && Max >= 0 && Max < INT64_C (1) << (8 + K)) {
             for (I = K; I < 8; ++I) {
                 Acc (I_ASL, 2);
             }
@@ -1044,7 +1044,7 @@ static void ShiftWord (nop_t Shift, int K, int Need, long Min, long Max)
 static void ShiftA (Node* N, int Need)
 /* Shift of a word by a constant */
 {
-    long Min = 0, Max = -1;
+    int64_t Min = 0, Max = -1;
     EvalA (N->A, N->Op == N_SHL ? Need : 2);
     N8_Range (N->Op == N_SHL ? N : N->A, &Min, &Max);
     ShiftWord (N->Op, (int) N->B->V, Need, Min, Min >= 0 ? Max : -1);
@@ -1163,7 +1163,7 @@ static void Binary (Node* N, int Need)
         }
     }
     if (N->Op == N_ADD && B->Op == N_CONST) {
-        long V = Need == 1 ? (signed char) B->V : (short) B->V;
+        int64_t V = Need == 1 ? (signed char) B->V : (short) B->V;
         if (V >= -3 && V <= 3) {
             EvalA (A, Need);
             for (; V > 0; --V) {
@@ -1234,7 +1234,7 @@ static void Binary (Node* N, int Need)
     }
     OpO (Op, &O, M);
     if (Op == I_ADC && Need == 2 && A->Size == 2 && B->Size == 2) {
-        long Min, Max, Min2, Max2;
+        int64_t Min, Max, Min2, Max2;
         N8_Range (A, &Min, &Max);
         N8_Range (B, &Min2, &Max2);
         F->I[F->ICount - 1].C0 = Min >= 0 && Min2 >= 0;                 /* (two times 32767 at most) */
@@ -1333,7 +1333,7 @@ static void EvalA (Node* N, int Need)
 
         case N_ADDR:
             if (IsStackSym (N)) {
-                long Off = N->S->Loc + N->V + Pushed;
+                int64_t Off = N->S->Loc + N->V + Pushed;
                 O = StaticPlace (LOC_SCRATCH, 0);
                 O.Sym = "c_sp";
                 OpO (I_LDA, &O, 2);
@@ -1689,8 +1689,8 @@ static int PartReads (const Node* N, const Node* To, int Off)
         if (N->Op == N_VREG && !F->V[N->R].OnStack == !F->V[To->R].OnStack &&
             F->V[N->R].Loc >= 0 && F->V[To->R].Loc >= 0) {
             /* (the operand of a routine may take the place of a variable that ends there) */
-            long A = F->V[N->R].Loc + N->V;
-            long B = F->V[To->R].Loc + To->V + Off;
+            int64_t A = F->V[N->R].Loc + N->V;
+            int64_t B = F->V[To->R].Loc + To->V + Off;
             return A < B + 2 && B < A + N->Size;
         }
         return PartReads (N->A, To, Off) || PartReads (N->B, To, Off);
@@ -1767,7 +1767,7 @@ static void LongRoutine (Node* N, Node* To)
     int Old = TempUsed;
     int R1, R2;
     if (N->Op == N_MUL) {               /* of two numbers of 16 bits? */
-        long AMin, AMax, BMin, BMax;
+        int64_t AMin, AMax, BMin, BMax;
         N8_Range (N->A, &AMin, &AMax);
         N8_Range (N->B, &BMin, &BMax);
         Name = AMin >= -32768 && AMax <= 32767 && BMin >= -32768 && BMax <= 32767 ? "n8smull" :
@@ -1905,7 +1905,7 @@ static void ShiftLong (Node* N, Node* To)
         EvalLong (S, T);
         S = T;
     }
-    Same = S->Op == N_VREG && (S->R == T->R || labs ((long) F->V[S->R].Loc + S->V - F->V[T->R].Loc) < 4);
+    Same = S->Op == N_VREG && (S->R == T->R || llabs ((int64_t) F->V[S->R].Loc + S->V - F->V[T->R].Loc) < 4);
     if (Same && ((S->R != T->R && F->V[S->R].Loc + S->V != F->V[T->R].Loc) || XBusy || YBusy || Reserved (&Now.X) || Reserved (&Now.Y))) {
         Node* C = Temp (4);
         EvalLong (S, C);
@@ -2153,7 +2153,7 @@ static void EvalLong (Node* N, Node* To)
             Imm (I_CMP, 0x8000, 2);
             Branch (I_BCC, L);
             EvalA (RegPart (T, 0), 2);
-            Imm (I_ADC, (1L << K) - 2, 2);              /* (the carry is set) */
+            Imm (I_ADC, (INT64_C (1) << K) - 2, 2);              /* (the carry is set) */
             SetA (0, 0);
             StorePart (T, 0);
             Branch (I_BCC, L);
@@ -2264,7 +2264,7 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
 {
     int Old = TempUsed;
     Opnd O;
-    long AMin, AMax, BMin, BMax;
+    int64_t AMin, AMax, BMin, BMax;
 
     if (A->Size == 4) {
         if (B->Op == N_CONST && B->V == 0) {
@@ -2525,21 +2525,21 @@ static void CondBranch (Node* C, int Sense, int L)
 /*                                 statements                                */
 /*****************************************************************************/
 
-static int IsStep (const Node* N, const Node* Of, long* Step)
+static int IsStep (const Node* N, const Node* Of, int64_t* Step)
 /* N = Of + a small number? (also of a char) */
 {
     if (N->Op == N_ADD && N->B->Op == N_CONST && N8_SameTree (N->A, Of)) {
-        *Step = N->Size == 1 ? (long) (signed char) N->B->V : (long) (short) N->B->V;
+        *Step = N->Size == 1 ? (int64_t) (signed char) N->B->V : (int64_t) (short) N->B->V;
         return *Step == 1 || *Step == -1;
     }
     return 0;
 }
 
-static int IsByteStep (const Node* N, Node* Of, long* Step)
+static int IsByteStep (const Node* N, Node* Of, int64_t* Step)
 /* .. of which only the low byte is needed */
 {
     if (N->Op == N_ADD && N->B->Op == N_CONST && N8_SameTree (Narrowed (N->A), Of)) {
-        *Step = (long) (signed char) N->B->V;
+        *Step = (int64_t) (signed char) N->B->V;
         return *Step >= -2 && *Step <= 2;
     }
     return 0;
@@ -2596,7 +2596,7 @@ static void AssignReg (int R, Node* N)
     Node* Self = N8_Reg (F, R);
     Reg* To = Which == REG_X ? &Now.X : &Now.Y;
     Reg* Other = Which == REG_X ? &Now.Y : &Now.X;
-    long Step;
+    int64_t Step;
     if (Which == REG_A) {
         EvalA (N, N->Size == 1 || V->LowOnly ? 1 : 2);
         KillReg (R);
@@ -2633,7 +2633,7 @@ static void Assign (int R, Node* N)
 {
     const VReg* V = &F->V[R];
     Node* Self = N8_Reg (F, R);
-    long Step;
+    int64_t Step;
     iop_t Op;
     Opnd O;
 
@@ -2737,7 +2737,7 @@ static void StoreMem (Stmt* S)
     int Size = S->Size;
     Node* Here = N8_Node (N_LOAD, Size, A, 0);
     int M = Size;
-    long Step;
+    int64_t Step;
     iop_t Op = I_LABEL;
     Opnd O;
 
@@ -2904,7 +2904,7 @@ static int StackInline (void)
     return 0;
 }
 
-static void MoveStack (long By)
+static void MoveStack (int64_t By)
 /* c_sp moves, A stays and X does not */
 {
     Node* SP = N8_Addr (N8_Sym ("c_sp"), 0);
@@ -3293,11 +3293,11 @@ static void CallFn (Stmt* S)
 
 /* ---- switch ---- */
 
-typedef struct { long V; int L; } Case;
+typedef struct { int64_t V; int L; } Case;
 
 static int ByValue (const void* A, const void* B)
 {
-    long D = ((const Case*) A)->V - ((const Case*) B)->V;
+    int64_t D = ((const Case*) A)->V - ((const Case*) B)->V;
     return D < 0 ? -1 : D > 0;
 }
 
@@ -3305,12 +3305,12 @@ static void Cases (const Case* C, int N, int Default, int Tested, int IsByte)
 /* The value is in A, the cases are sorted. Tested: Z tells if it is 0. IsByte: only the low byte of A is sure */
 {
     int M = IsByte ? 0 : 2;
-    long Sub = 0;
-    long Span = N ? C[N - 1].V - C[0].V + 1 : 0;
+    int64_t Sub = 0;
+    int64_t Span = N ? C[N - 1].V - C[0].V + 1 : 0;
     int I;
     if (N >= 4 && Span <= 3 * N + 2 && Span < 250) {    /* a table */
         int T = N8_NewLabel ();
-        long Low = C[0].V;
+        int64_t Low = C[0].V;
         if (Low > 0 && Low <= 2 && Span + Low <= 3 * N + 4) {
             Span += Low;
             Low = 0;
@@ -3358,7 +3358,9 @@ static void Cases (const Case* C, int N, int Default, int Tested, int IsByte)
         } else if (C[I].V != 0 || !Tested) {
             Imm (I_CMP, C[I].V - Sub, M);
         }
-        F->I[F->ICount - 1].Chain = IsByte && F->I[F->ICount - 1].Op != I_BRA && (F->I[F->ICount - 1].Op == I_CMP || F->I[F->ICount - 1].Op == I_DEC);
+        if (F->ICount) {                /* (0: the first instruction of all, A has the value already) */
+            F->I[F->ICount - 1].Chain = IsByte && F->I[F->ICount - 1].Op != I_BRA && (F->I[F->ICount - 1].Op == I_CMP || F->I[F->ICount - 1].Op == I_DEC);
+        }
         Branch (I_BEQ, C[I].L);
     }
     Branch (I_BRA, Default);

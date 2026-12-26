@@ -296,7 +296,9 @@ static int Replace (const char* Segment)
     int I, J, K, Any = 0;
     char* Taken = xmalloc (Count + 1);
     memset (Taken, 0, Count + 1);
-    qsort (Sames, SameCount, sizeof (Same), ByGain);
+    if (SameCount) {
+        qsort (Sames, SameCount, sizeof (Same), ByGain);
+    }
     for (I = 0; I < SameCount; ++I) {
         Same* S = &Sames[I];
         const Ins* First;

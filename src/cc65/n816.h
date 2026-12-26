@@ -14,6 +14,7 @@
 #define N816_H
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdint.h>
 
 struct SymEntry;
@@ -42,13 +43,13 @@ extern unsigned N8_RetFlags;            /* CF_ type of the result */
 extern int      N8_RetVoid;
 extern unsigned N8_LastFlags;           /* CF_ type of the argument in the registers, 0 = none */
 
-void N8_Rec (rop_t Op, unsigned Flags, unsigned long Val, long Offs, uintptr_t Label);
+void N8_Rec (rop_t Op, unsigned Flags, uint64_t Val, int64_t Offs, uintptr_t Label);
 void N8_RecSwitch (struct Collection* Nodes, unsigned DefaultLabel, unsigned Depth);
 void N8_RecAsm (const char* Text);
 void N8_OwnStatic (unsigned Label, unsigned Size);      /* a static variable inside of a function */
 struct ExprDesc;
 void N8_LocalOf (const struct ExprDesc* Expr);          /* the next address on the C stack is that of this expression */
-void N8_RecAddr (rop_t Op, long Offs);
+void N8_RecAddr (rop_t Op, int64_t Offs);
 void N8_Local (int Offs, unsigned Size);                /* an automatic variable begins */
 unsigned N8_Pos (void);                                 /* the number of operations so far */
 void N8_Truncate (unsigned Pos);
@@ -101,7 +102,7 @@ struct Node {
     unsigned char   Vol;                /* LOAD: a volatile object */
     Node*           A;
     Node*           B;
-    long            V;                  /* CONST: value; ADDR: offset */
+    int64_t            V;                  /* CONST: value; ADDR: offset */
     Sym8*           S;                  /* ADDR */
     int             R;                  /* VREG */
 };
@@ -123,11 +124,11 @@ struct Stmt {
     Node*           B;                  /* STORE: value; COPY: source address */
     int             R;                  /* ASSIGN, CALL: register, -1 = none */
     int             L;                  /* LABEL, JUMP, BRANCH, SWITCH (default) */
-    long            N;                  /* COPY: bytes */
+    int64_t            N;                  /* COPY: bytes */
     Sym8*           S;                  /* CALL: the function */
     Node**          Arg;
     int             Count;              /* CALL: arguments, SWITCH: cases */
-    long*           CaseV;
+    int64_t*           CaseV;
     int*            CaseL;
     char*           Text;
 };
@@ -143,10 +144,10 @@ typedef struct {
     unsigned char   LowOnly;            /* no one reads its high byte, it may hold anything */
     unsigned char   Ptr;                /* a pointer of the C program: it points into an object or just behind it */
     unsigned char   Static;             /* a static variable in the source: never on the C stack */
-    long            Min, Max;           /* its values are in this range */
-    long            Least, Most;        /* .. never outside this one, if Least < Most */
-    long            TMin, TMax;
-    long            Weight;
+    int64_t            Min, Max;           /* its values are in this range */
+    int64_t            Least, Most;        /* .. never outside this one, if Least < Most */
+    int64_t            TMin, TMax;
+    int64_t            Weight;
     int             Loc;                /* place: LOC_xxx + offset; OnStack: offset in the stack frame; -1: none */
     int             Reg;                /* 1 + REG_xxx: it shall live there, 0: in memory */
     int             Twin;               /* 1 + the register on the C stack that keeps the value while a call may come back to the function */
@@ -154,7 +155,7 @@ typedef struct {
     int             IsTwin;             /* this is such a register: on the C stack, or in memory for calls that do not come back */
 #define TWIN_STACK      1
 #define TWIN_MEMORY     2
-    long            Guest;              /* the weight of those that live in its place */
+    int64_t            Guest;              /* the weight of those that live in its place */
     int             Param;              /* 1 + its offset among the parameters, 0: no parameter */
     Sym8*           Home;               /* the parameter */
 } VReg;
@@ -180,8 +181,8 @@ typedef struct {
     unsigned char   Op;
     unsigned char   RetVoid;
     unsigned        Flags, RetFlags, LastFlags;
-    unsigned long   Val;
-    long            Offs;
+    uint64_t   Val;
+    int64_t            Offs;
     uintptr_t       Label;
     int             SP;
     void*           P;
@@ -209,7 +210,7 @@ typedef struct {
     unsigned char   HighAny;            /* M is 0, and the high byte of A is not known to be 0 behind it: no one relies on it */
     unsigned char   WideArg;            /* I_JSR of a C function: its last argument has 16 bits (all of A), whatever M is */
     const char*     Sym;                /* operand Sym + V, or the number V */
-    long            V;
+    int64_t            V;
     int             L;                  /* I_LABEL, branches */
 } Ins;
 
@@ -268,8 +269,8 @@ Sym8* N8_Sym (const char* Name);
 void  N8_EachSym (void (*Do) (Sym8* S));
 Sym8* N8_DataSym (struct Fn* F, unsigned Label);        /* a label in a function's data */
 Node* N8_Node (nop_t Op, int Size, Node* A, Node* B);
-Node* N8_Const (long V, int Size);
-Node* N8_Addr (Sym8* S, long V);
+Node* N8_Const (int64_t V, int Size);
+Node* N8_Addr (Sym8* S, int64_t V);
 Node* N8_Reg (Fn* F, int R);
 Node* N8_Ext (Node* A, int Size, int Uns);
 Node* N8_Lo (Node* A, int Size);
@@ -286,14 +287,14 @@ void  N8_Inline (void);
 /* n816opt.c */
 void  N8_Optimize (Fn* F);
 Node* N8_Simplify (Node* N);
-void  N8_Range (const Node* N, long* Min, long* Max);   /* of the value, seen as a signed number */
+void  N8_Range (const Node* N, int64_t* Min, int64_t* Max);   /* of the value, seen as a signed number */
 int   N8_SameTree (const Node* A, const Node* B);
 int   N8_HasLoad (const Node* N, int VolatileOnly);
 int   N8_HasSetjmp (const Fn* F);
 int   N8_IsSetjmp (const char* Name);
 int   N8_WaysIn (const Fn* F, int From, int To);
 int   N8_IsCPointer (const Fn* F, const Node* N);
-long  N8_StepOf (const Node* N);
+int64_t  N8_StepOf (const Node* N);
 #define PULLED_MAX      4096            /* a number from an index that is taken to the address */
 int   N8_Uses (const Node* N, int R);
 int   N8_StUses (const Stmt* S, int R);
@@ -302,7 +303,7 @@ int   N8_Reads (const Node* N, const Node* Addr, int Size);
 int   N8_Changes (const Stmt* S, const Node* N);
 Node* N8_Replace (Node* N, int R, Node* By);
 nop_t N8_Inverse (nop_t Op);
-int   N8_Power2 (unsigned long V);
+int   N8_Power2 (uint64_t V);
 void  N8_Dump (const Fn* F, FILE* Out);
 
 /* basic blocks of the statements */
@@ -339,14 +340,14 @@ void  N8_Places (Fn* F);
 int   N8_Candidate (const Fn* F, int R, int Reg);       /* may the variable live in the register, with those that do already? */
 int   N8_DivShift (const Node* N);
 int   N8_IsRoutine (const Node* N);
-int   N8_MulDigits (unsigned long C, int Size, signed char* D);
+int   N8_MulDigits (uint64_t C, int Size, signed char* D);
 
 /* n816sel.c */
 int   N8_Select (Fn* F, int ByteIndex);                 /* 0: too few places for temporary values */
 
 /* n816lir.c */
 int   N8_Finalize (Fn* F, int Quick);                   /* returns its size. Quick: only to compare several ways */
-long  N8_Cost (const Fn* F, int Size);                  /* of size and speed */
+int64_t  N8_Cost (const Fn* F, int Size);                  /* of size and speed */
 void  N8_Print (const Fn* F, FILE* Out);
 void  N8_Votes (const Fn* F, FILE* Out);                /* which sizes of the registers would be good at the calls? */
 

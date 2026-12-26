@@ -992,7 +992,7 @@ void N8_DataRef (const char* Name)
 /*                                   the file                                */
 /*****************************************************************************/
 
-typedef struct { long Cost; Ins* I; int Count, M, X; } Result;
+typedef struct { int64_t Cost; Ins* I; int Count, M, X; } Result;
 
 static int Try (Fn* F, Result* Best, int Quick)
 /* The instructions in several ways; the best result stays. 0: no result, there are too few places for temporary values */
@@ -1001,7 +1001,7 @@ static int Try (Fn* F, Result* Best, int Quick)
     int Regs = F->VCount;
     unsigned Label = F->Seg->NextLabel;
     for (V = 0; V < 2; ++V) {
-        long Cost;
+        int64_t Cost;
         F->VCount = Regs;
         F->Seg->NextLabel = Label;
         if (!N8_Select (F, V)) {
@@ -1024,7 +1024,7 @@ static int Try (Fn* F, Result* Best, int Quick)
     return Done;
 }
 
-static long Work;                       /* instructions that the search may still write for this function */
+static int64_t Work;                       /* instructions that the search may still write for this function */
 #define WORK            400000
 
 static int TryReg (Fn* F, int V, Result* Best)
@@ -1032,7 +1032,7 @@ static int TryReg (Fn* F, int V, Result* Best)
 {
     int P, Old = F->V[V].Stay ? -1 : F->V[V].Reg, At = Old;
     for (P = F->V[V].Twin ? -1 : 0; P <= REG_Y + 1; ++P) {
-        long Cost = Best->Cost;
+        int64_t Cost = Best->Cost;
         F->V[V].Reg = F->V[V].Stay = 0;
         if (Work <= 0 || P == Old || (P > 0 && !N8_Candidate (F, V, P - 1)) || (P == 0 && !F->V[V].Twin)) {
             continue;
@@ -1066,7 +1066,7 @@ static int Exchange (Fn* F, int V, Result* Best)
             Old[I].Stay = F->V[I].Stay;
         }
         for (Move = 1; Move >= 0 && Work > 0 && !Done; --Move) {
-            long Cost = Best->Cost;
+            int64_t Cost = Best->Cost;
             int Moved = 0;
             for (I = 0; I < Regs; ++I) {
                 if (Old[I].Reg == P + 1) {
@@ -1146,7 +1146,7 @@ static void Registers (Fn* F, Result* Best)
     }
     N8_Places (F);
     if (Any) {
-        long Old = Best->Cost;
+        int64_t Old = Best->Cost;
         Try (F, Best, 0);
         if (Best->Cost == Old) {                /* not better in the end: the places of the code that stays */
             for (I = 0; I < Regs; ++I) {
@@ -1233,14 +1233,14 @@ void N8_Finish (void)
         if (Info) {
             Stmt** St = F->St;                  /* (its lines come after F's, which are known only at the end) */
             FILE* Out = Info;
-            long Size;
+            int64_t Size;
             char* Text;
             Info = tmpfile ();
             PutCalls (F);
             Size = ftell (Info);
             rewind (Info);
             Text = xmalloc (Size + 1);
-            Size = (long) fread (Text, 1, Size, Info);
+            Size = (int64_t) fread (Text, 1, Size, Info);
             fclose (Info);
             Info = Out;
             (void) St;

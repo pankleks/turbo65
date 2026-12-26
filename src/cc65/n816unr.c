@@ -20,8 +20,8 @@ static Fn* F;                           /* the function in work */
 
 typedef struct {
     int             R;                  /* the register */
-    long            At[ROUNDS_MAX + 1]; /* its value at the beginning of each round */
-    long            Step;               /* .. if it always changes by the same */
+    int64_t            At[ROUNDS_MAX + 1]; /* its value at the beginning of each round */
+    int64_t            Step;               /* .. if it always changes by the same */
     int             Even;
 } Counter;
 
@@ -119,7 +119,7 @@ static int Leaves (void)
     return 0;
 }
 
-static int StartValue (int R, long* V)
+static int StartValue (int R, int64_t* V)
 /* The number that the register holds when the loop begins */
 {
     int I;
@@ -146,7 +146,7 @@ static void FindCounters (void)
     }
     for (I = Tail; I < Last && CCount < COUNTERS; ++I) {
         int R = F->St[I]->R;
-        long V;
+        int64_t V;
         if (F->St[I]->Op != S_ASSIGN || R < 0 || F->V[R].Size != 2 || !StartValue (R, &V)) {
             continue;
         }
@@ -161,7 +161,7 @@ static void FindCounters (void)
     }
 }
 
-static Node* With (Node* N, const long* V, const int* Known)
+static Node* With (Node* N, const int64_t* V, const int* Known)
 /* The tree with numbers instead of the counters */
 {
     int K;
@@ -176,7 +176,7 @@ static Node* With (Node* N, const long* V, const int* Known)
 static int Simulate (void)
 /* Do the counters' statements round by round, until the branch does not go back. 0: that cannot be told */
 {
-    long V[COUNTERS];
+    int64_t V[COUNTERS];
     int Known[COUNTERS];
     int I, K, N;
     for (N = 0; N < ROUNDS_MAX; ++N) {

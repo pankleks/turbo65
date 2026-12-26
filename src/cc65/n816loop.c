@@ -80,7 +80,7 @@ static void Lives (void)
     int* To;
     int* Of;                            /* the register of each life */
     N8_Liveness (F);
-    if (N8_BlockCount == 0 || (long) N8_BlockCount * Regs > 4000000L) {
+    if (N8_BlockCount == 0 || (int64_t) N8_BlockCount * Regs > INT64_C (4000000)) {
         xfree (Life);
         return;
     }
@@ -564,7 +564,7 @@ static int UsesIn (int R, int From, int To)
     return N;
 }
 
-static long StepBy (const Stmt* S, int R)
+static int64_t StepBy (const Stmt* S, int R)
 /* r = r + a constant (also of a char)? Returns it, 0: no */
 {
     const Node* N = S->A;
@@ -579,7 +579,7 @@ static long StepBy (const Stmt* S, int R)
     }
     {
         const Node* A = N->A;
-        long V = N != S->A ? (long) (signed char) N->B->V : (long) (short) N->B->V;
+        int64_t V = N != S->A ? (int64_t) (signed char) N->B->V : (int64_t) (short) N->B->V;
         while (A->Op == N_LO || A->Op == N_EXT) {
             A = A->A;
         }
@@ -597,7 +597,7 @@ static void PostSteps (void)
         Stmt* T = F->St[I + 1];
         Stmt* B = F->St[I + 2];
         int W = S->R, V, K, Full;
-        long Step, C = 0;
+        int64_t Step, C = 0;
         Node* X;
         if (S->Op != S_ASSIGN || S->A->Op != N_VREG || B->Op != S_BRANCH || F->V[W].Size != 2 || F->V[S->A->R].Size != 2) {
             continue;
@@ -671,7 +671,7 @@ static void CountDown (void)
         Stmt* Step = 0;
         const Node* C = B->A;
         int V, Bad = 0;
-        long By = 0;
+        int64_t By = 0;
         if (B->Op != S_BRANCH || !B->Sense || (C->Op != N_ULT && C->Op != N_LT && C->Op != N_NE) || C->A->Op != N_VREG || C->A->Size != 2 ||
             (C->B->Op != N_CONST && C->B->Op != N_VREG)) {
             continue;
@@ -708,7 +708,7 @@ static void CountDown (void)
             continue;
         }
         if (C->B->Op == N_CONST) {
-            long Count = C->B->V - Init->A->V;
+            int64_t Count = C->B->V - Init->A->V;
             if (Count <= 0 || C->B->V > 0x7FFF || Count % By) {
                 continue;
             }
@@ -747,7 +747,7 @@ static void CountToZero (void)
     for (I = 1; I < F->StCount; ++I) {
         Stmt* B = F->St[I];
         const Node* C = B->A;
-        long K;
+        int64_t K;
         if (B->Op != S_BRANCH || (C->Op != N_EQ && C->Op != N_NE) || C->A->Op != N_VREG || C->A->Size != 2 || C->B->Op != N_CONST ||
             C->B->V == 0) {
             continue;
@@ -824,7 +824,7 @@ static void LiveAfter (int B, int At, unsigned* Live, int Words)
     }
 }
 
-static void AddUses (const Node* N, long W, long* Uses)
+static void AddUses (const Node* N, int64_t W, int64_t* Uses)
 {
     if (N) {
         if (N->Op == N_VREG) {
@@ -840,13 +840,13 @@ static int WithCopies (int* Var)
 {
     int B, I, J, R, N = 0, Regs = F->VCount, Words = (Regs + 31) / 32 + 1;
     unsigned* Live = xmalloc (Words * 4);
-    long* Uses = xmalloc ((Regs + 1) * sizeof (long));
-    long* Calls = xmalloc ((Regs + 1) * sizeof (long));
-    memset (Uses, 0, (Regs + 1) * sizeof (long));
-    memset (Calls, 0, (Regs + 1) * sizeof (long));
+    int64_t* Uses = xmalloc ((Regs + 1) * sizeof (int64_t));
+    int64_t* Calls = xmalloc ((Regs + 1) * sizeof (int64_t));
+    memset (Uses, 0, (Regs + 1) * sizeof (int64_t));
+    memset (Calls, 0, (Regs + 1) * sizeof (int64_t));
     for (B = 0; B < N8_BlockCount; ++B) {
         int D = N8_Blocks[B].Depth;
-        long W = 1L << (3 * (D < 4 ? D : 4));
+        int64_t W = INT64_C (1) << (3 * (D < 4 ? D : 4));
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
             const Stmt* S = F->St[I];
             AddUses (S->A, W, Uses);

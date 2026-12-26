@@ -177,7 +177,7 @@ void N8_LocalOf (const ExprDesc* Expr)
     Base = HasBase ? Expr->Sym->V.Offs : 0;
 }
 
-void N8_Rec (rop_t Op, unsigned Flags, unsigned long Val, long Offs, uintptr_t Label)
+void N8_Rec (rop_t Op, unsigned Flags, uint64_t Val, int64_t Offs, uintptr_t Label)
 {
     ROp* O = NewOp (Op);
     O->Flags = Flags;
@@ -194,18 +194,18 @@ void N8_Rec (rop_t Op, unsigned Flags, unsigned long Val, long Offs, uintptr_t L
     }
 }
 
-typedef struct { int Count; long* V; int* L; } Cases;
+typedef struct { int Count; int64_t* V; int* L; } Cases;
 
-static void AddCases (Cases* C, Collection* Nodes, unsigned Depth, unsigned long High)
+static void AddCases (Cases* C, Collection* Nodes, unsigned Depth, uint64_t High)
 {
     unsigned I;
     for (I = 0; I < CollCount (Nodes); ++I) {
         CaseNode* N = CollAtUnchecked (Nodes, I);
-        unsigned long V = (High << 8) | CN_GetValue (N);
+        uint64_t V = (High << 8) | CN_GetValue (N);
         if (Depth == 1) {
-            C->V = xrealloc (C->V, (C->Count + 1) * sizeof (long));
+            C->V = xrealloc (C->V, (C->Count + 1) * sizeof (int64_t));
             C->L = xrealloc (C->L, (C->Count + 1) * sizeof (int));
-            C->V[C->Count] = (long) V;
+            C->V[C->Count] = (int64_t) V;
             C->L[C->Count++] = (int) CN_GetLabel (N);
         } else {
             AddCases (C, N->Nodes, Depth - 1, V);
@@ -225,7 +225,7 @@ void N8_RecSwitch (Collection* Nodes, unsigned DefaultLabel, unsigned Depth)
     O->P = C;
 }
 
-void N8_RecAddr (rop_t Op, long Offs)
+void N8_RecAddr (rop_t Op, int64_t Offs)
 {
     N8_Rec (Op, 0, HasBase, Offs, (uintptr_t) (intptr_t) Base);
     HasBase = 0;
@@ -376,14 +376,14 @@ Node* N8_Node (nop_t Op, int Size, Node* A, Node* B)
     return N;
 }
 
-Node* N8_Const (long V, int Size)
+Node* N8_Const (int64_t V, int Size)
 {
     Node* N = N8_Node (N_CONST, Size, 0, 0);
-    N->V = Size == 1 ? (V & 0xFF) : Size == 2 ? (V & 0xFFFF) : (long) (V & 0xFFFFFFFFL);
+    N->V = Size == 1 ? (V & 0xFF) : Size == 2 ? (V & 0xFFFF) : (int64_t) (V & 0xFFFFFFFFL);
     return N;
 }
 
-Node* N8_Addr (Sym8* S, long V)
+Node* N8_Addr (Sym8* S, int64_t V)
 {
     Node* N = N8_Node (N_ADDR, 2, 0, 0);
     N->S = S;
@@ -748,7 +748,7 @@ static void StoreTo (Node* Addr, Node* Value, unsigned Flags, int PLive)
     N8_AddStmt (F, S);
 }
 
-static Node* Plus (Node* A, long V)
+static Node* Plus (Node* A, int64_t V)
 {
     if (V == 0) {
         return A;
@@ -762,7 +762,7 @@ static Node* Plus (Node* A, long V)
     return N8_Node (N_ADD, A->Size, A, N8_Const (V, A->Size));
 }
 
-static Node* StaticAddr (unsigned Flags, uintptr_t Label, long Offs)
+static Node* StaticAddr (unsigned Flags, uintptr_t Label, int64_t Offs)
 {
     char Buf[300];
     switch (Flags & CF_ADDRMASK) {
@@ -774,7 +774,7 @@ static Node* StaticAddr (unsigned Flags, uintptr_t Label, long Offs)
             sprintf (Buf, "_%.250s", (const char*) Label);
             return N8_Addr (N8_Sym (Buf), Offs);
         case CF_ABSOLUTE:
-            return N8_Const ((long) Label + Offs, 2);
+            return N8_Const ((int64_t) Label + Offs, 2);
         default:
             Internal ("n816: address type %04X", Flags);
             return 0;
@@ -818,7 +818,7 @@ static void Binary (const ROp* O, nop_t Signed, nop_t Unsigned)
     }
     if (Const) {
         A = P;
-        B = N8_Const ((long) O->Val, Size);
+        B = N8_Const ((int64_t) O->Val, Size);
     } else {
         A = Pop ();
         B = P;
@@ -828,11 +828,11 @@ static void Binary (const ROp* O, nop_t Signed, nop_t Unsigned)
     P = N8_Node (Op, IS_CMP (Op) ? 2 : Size, A, B);
 }
 
-static int Power2 (unsigned long V)
+static int Power2 (uint64_t V)
 {
     int I;
     for (I = 0; I < 32; ++I) {
-        if (V == 1UL << I) {
+        if (V == UINT64_C (1) << I) {
             return I;
         }
     }
@@ -845,7 +845,7 @@ static void AddEq (const ROp* O, int Live, Node* Addr, int Minus)
     unsigned Flags = O->Flags;
     int Size = SizeOfFlags (Flags);
     int Uns = (Flags & CF_UNSIGNED) != 0;
-    Node* V = (Flags & CF_CONST) || O->Op == R_ADDEQIND || O->Op == R_SUBEQIND ? N8_Const ((long) O->Val, Size) : ToSize (P, Size, Uns);
+    Node* V = (Flags & CF_CONST) || O->Op == R_ADDEQIND || O->Op == R_SUBEQIND ? N8_Const ((int64_t) O->Val, Size) : ToSize (P, Size, Uns);
     Node* Old = N8_Lo (Load (Addr, Flags), Size);
     Node* New = N8_Node (Minus ? N_SUB : N_ADD, Size, Old, V);
     if (Live) {
@@ -964,7 +964,7 @@ static int Reachable (void)
     return S->Op != S_JUMP && S->Op != S_RET && S->Op != S_SWITCH;
 }
 
-static void Copy (Node* To, Node* From, long Count)
+static void Copy (Node* To, Node* From, int64_t Count)
 {
     Stmt* S = N8_NewStmt (S_COPY);
     Settle (To, 0);
@@ -1070,7 +1070,7 @@ static void Step (int At)
 
         case R_GETIMMED:
             if (O->Flags & CF_CONST) {
-                P = N8_Const ((long) O->Val, OpSize (O->Flags));
+                P = N8_Const ((int64_t) O->Val, OpSize (O->Flags));
                 if (P->Size == 1) {
                     P = N8_Const (P->V, 2);             /* (the high byte is not used) */
                 }
@@ -1113,7 +1113,7 @@ static void Step (int At)
 
         case R_PUTLOCAL:
             if (O->Flags & CF_CONST) {
-                P = N8_Const ((long) O->Val, SizeOfFlags (O->Flags) == 4 ? 4 : 2);
+                P = N8_Const ((int64_t) O->Val, SizeOfFlags (O->Flags) == 4 ? 4 : 2);
             }
             StoreTo (LocalAddr (O->Offs, 0), P, O->Flags, 0);
             break;
@@ -1192,7 +1192,7 @@ static void Step (int At)
 
         case R_PUSH:
             Size = OpSize (O->Flags);
-            Push ((O->Flags & CF_CONST) ? N8_Const ((long) O->Val, Size) : ToSize (P, Size, Uns), Size, O->SP - Size);
+            Push ((O->Flags & CF_CONST) ? N8_Const ((int64_t) O->Val, Size) : ToSize (P, Size, Uns), Size, O->SP - Size);
             break;
 
         case R_SWAP:
@@ -1229,7 +1229,7 @@ static void Step (int At)
             K = (O->Flags & CF_CONST) && Uns && O->Val != 0xFFFFFFFFUL ? Power2 (O->Val) : -1;
             if (K >= 0) {
                 P = ToSize (P, Size, Uns);
-                P = N8_Node (N_AND, Size, P, N8_Const ((long) O->Val - 1, Size));
+                P = N8_Node (N_AND, Size, P, N8_Const ((int64_t) O->Val - 1, Size));
             } else {
                 Binary (O, N_MOD, N_UMOD);
             }
@@ -1242,7 +1242,7 @@ static void Step (int At)
         case R_ASL:
             Size = Size == 1 ? 2 : Size;
             if (O->Flags & CF_CONST) {
-                N = N8_Const ((long) (O->Val & (Size == 4 ? 0x1F : 0x0F)), 2);
+                N = N8_Const ((int64_t) (O->Val & (Size == 4 ? 0x1F : 0x0F)), 2);
                 P = ToSize (P, Size, Uns);
             } else {
                 N = ToSize (P, 2, 1);
@@ -1262,7 +1262,7 @@ static void Step (int At)
         case R_INC:
         case R_DEC:
             P = ToSize (P, Size, Uns);
-            P = N8_Node (O->Op == R_INC ? N_ADD : N_SUB, Size, P, N8_Const ((long) O->Val, Size));
+            P = N8_Node (O->Op == R_INC ? N_ADD : N_SUB, Size, P, N8_Const ((int64_t) O->Val, Size));
             break;
 
         case R_EQ:   Binary (O, N_EQ, N_EQ);    break;
@@ -1273,11 +1273,11 @@ static void Step (int At)
         case R_GE:   Binary (O, N_GE, N_UGE);   break;
 
         case R_INITAUTO:
-            Copy (LocalAddr (O->SP, 0), N8_Addr (N8_DataSym (F, (unsigned) O->Label), 0), (long) O->Val);
+            Copy (LocalAddr (O->SP, 0), N8_Addr (N8_DataSym (F, (unsigned) O->Label), 0), (int64_t) O->Val);
             break;
 
         case R_INITSTATIC:
-            Copy (N8_Addr (N8_DataSym (F, (unsigned) O->Offs), 0), N8_Addr (N8_DataSym (F, (unsigned) O->Label), 0), (long) O->Val);
+            Copy (N8_Addr (N8_DataSym (F, (unsigned) O->Offs), 0), N8_Addr (N8_DataSym (F, (unsigned) O->Label), 0), (int64_t) O->Val);
             break;
 
         case R_SWITCH: {

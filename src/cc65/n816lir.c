@@ -408,7 +408,7 @@ static int BitOf (const Ins* P, int Off)
         { "tmp3", 16 }
     };
     int I, K;
-    long V;
+    int64_t V;
     if (P->Sym == 0 || P->Mode == AM_IMM) {
         return -1;
     }
@@ -718,11 +718,11 @@ typedef struct {
     unsigned char   Seen;
     unsigned char   AH0, XH0, YH0;      /* the high byte is 0 */
     unsigned char   Flags;              /* Z tells if A (1: its low byte, 2: all 16 bits, N too) is C */
-    long            A, X, Y;            /* the value, -1: not known */
-    long            C;
+    int64_t            A, X, Y;            /* the value, -1: not known */
+    int64_t            C;
 } Known;
 
-static void ToA (Known* K, long V, int High0, int W)
+static void ToA (Known* K, int64_t V, int High0, int W)
 /* A gets a new value; W = 1: only its low byte, 0: no one knows how much. Flags are those of the value */
 {
     if (W == 2) {
@@ -738,13 +738,13 @@ static void ToA (Known* K, long V, int High0, int W)
     K->C = 0;
 }
 
-static void ToIndex (long* R, unsigned char* High0, long V, int H0, int W)
+static void ToIndex (int64_t* R, unsigned char* High0, int64_t V, int H0, int W)
 {
     *R = W == 1 && V >= 0 ? V & 0xFF : W == 0 && V > 0xFF ? -1 : V;
     *High0 = W == 1 || H0 || (V >= 0 && V <= 0xFF);
 }
 
-static long Step (long V, long By)
+static int64_t Step (int64_t V, int64_t By)
 /* The value after INX and so on, where the size of the register does not matter */
 {
     return V >= 0 && V + By >= 0 && V + By <= 0xFF && V <= 0xFF ? V + By : -1;
@@ -754,7 +754,7 @@ static void Learn (const Ins* P, Known* K)
 /* From what is known before the instruction to what is known behind it */
 {
     int Imm = P->Mode == AM_IMM && P->Sym == 0;
-    long V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
+    int64_t V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
     switch (P->Op) {
         case I_LABEL: case I_ADDR: case I_STA: case I_STX: case I_STY: case I_STZ: case I_CLC: case I_SEC: case I_REP: case I_JMP:
         case I_BRA: case I_BEQ: case I_BNE: case I_BCC: case I_BCS: case I_BMI: case I_BPL: case I_BVC: case I_BVS: case I_RTS: case I_JMPX:
@@ -1033,7 +1033,7 @@ static int FactsOf (int Loads)
                 if (Round == 1) {
                     int Imm = P->Mode == AM_IMM && P->Sym == 0;
                     int NeedNZ = HAS (&In[I + 1], L_NZ), Same = 0;
-                    long V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
+                    int64_t V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
                     int Good = K.C == 0 && (K.Flags == 2 || (K.Flags == 1 && (P->M == 1 || !NeedNZ || !SignUsed (I + 1, 0))));
                     switch (P->Op) {
                         case I_ZX:
@@ -1289,14 +1289,14 @@ static int EntryM, EntryX;              /* the sizes at the entry */
 
 static Bits* ModeIn;                    /* what is needed before each instruction, for Sizes */
 
-static long Sizes (int Emit)
+static int64_t Sizes (int Emit)
 /* Go through the code and switch the sizes where it is necessary. Returns the costs. */
 {
     int M = EntryM, X = EntryX;
     int I, Dead = 0;
     int FlagM = 2;                      /* the size of A when N and Z were set, 0: they are not A's */
     int High = 0;                       /* A was loaded with 8 bits: its high byte may be anything */
-    long Cost = 0;
+    int64_t Cost = 0;
     for (I = 0; I < F->ICount; ++I) {
         if (F->I[I].Op == I_LABEL) {
             LHigh[F->I[I].L & 0xFFFF] = 0;
@@ -1305,8 +1305,8 @@ static long Sizes (int Emit)
     for (I = 0; I < F->ICount; ++I) {
         const Ins* P = &F->I[I];
         int WM = P->M, WX = P->X, Rep = 0, Sep = 0;
-        long Fast = 1L << (3 * (Depth[I] < 4 ? Depth[I] : 4));          /* (the units of N8_Cost: twice the cycles, 32 for a byte) */
-        long Switch = 6 * Fast + 64, Longer = 2 * Fast + 32;
+        int64_t Fast = INT64_C (1) << (3 * (Depth[I] < 4 ? Depth[I] : 4));          /* (the units of N8_Cost: twice the cycles, 32 for a byte) */
+        int64_t Switch = 6 * Fast + 64, Longer = 2 * Fast + 32;
         if (P->Op == I_LABEL) {
             if (Dead) {
                 M = LM[P->L & 0xFFFF];
@@ -1489,7 +1489,7 @@ static void Modes (void)
         }
     }
     for (Round = 0; Round < MaxRounds && F->ICount < (MaxRounds == 1 ? 500 : 8000); ++Round) {
-        long Best = Sizes (0);
+        int64_t Best = Sizes (0);
         int Change = 0;
         for (I = 0; I < F->ICount; ++I) {
             int L = F->I[I].L & 0xFFFF, K;
@@ -1498,7 +1498,7 @@ static void Modes (void)
             }
             for (K = 1; K < (Fixed[L] ? 2 : 4); ++K) {
                 int M = LM[L], X = LX[L];
-                long C;
+                int64_t C;
                 if (K & 1) { LM[L] = 3 - M; }
                 if (K & 2) { LX[L] = 3 - X; }
                 C = Sizes (0);
@@ -1512,13 +1512,13 @@ static void Modes (void)
             }
         }
         if (F->Fast && F->EM == 0) {
-            long C;
+            int64_t C;
             EntryM = 3 - EntryM;
             C = Sizes (0);
             if (C < Best) { Best = C; Change = 1; } else { EntryM = 3 - EntryM; }
         }
         if (F->Fast && F->EX == 0) {
-            long C;
+            int64_t C;
             EntryX = 3 - EntryX;
             C = Sizes (0);
             if (C < Best) { Best = C; Change = 1; } else { EntryX = 3 - EntryX; }
@@ -1741,11 +1741,11 @@ static void HowOften (const unsigned char* D, unsigned char* P)
     xfree (In);
 }
 
-long N8_Cost (const Fn* Fu, int Size)
+int64_t N8_Cost (const Fn* Fu, int Size)
 /* Size and speed as one number: a loop runs eight times, a byte costs as much as two cycles in a loop */
 {
     int I, J;
-    long Sum = 0;
+    int64_t Sum = 0;
     unsigned char* P = xmalloc (Fu->ICount + 1);
     unsigned char* D = xmalloc (Fu->ICount + 1);
     F = (Fn*) Fu;
@@ -1762,11 +1762,11 @@ long N8_Cost (const Fn* Fu, int Size)
     }
     HowOften (D, P);
     for (I = 0; I < F->ICount; ++I) {
-        Sum += (long) Cycles (&F->I[I]) * P[I] << (3 * D[I]);
+        Sum += (int64_t) Cycles (&F->I[I]) * P[I] << (3 * D[I]);
     }
     xfree (D);
     xfree (P);
-    return Sum / ALWAYS + (IS_SMALL (F) ? 60L : 3L) * Size;
+    return Sum / ALWAYS + (IS_SMALL (F) ? INT64_C (60) : INT64_C (3)) * Size;
 }
 
 /*****************************************************************************/

@@ -740,7 +740,7 @@ def volcheck(gen, want, log, lbl, most):
                 # (a long is two accesses of 16 bits, or four of 8)
         p = {o: [(c, min(n, most)) for c, n in v] for o, v in p.items()}
         if p != q: return 'volatile: statement %d has %s, not %s' % (k, short(q), short(p))
-    return '' if cut else low_first(a, b)
+    return '' if cut or most > 1 else low_first(a, b)      # (65816: a long is written in two halves, in any order)
 
 def short(d): return ' '.join('%s%s.%s' % (''.join(c + str(n) for c, n in v), i, off) for (i, off), v in sorted(d.items())) or 'none'
 

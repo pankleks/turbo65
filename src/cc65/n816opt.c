@@ -2807,7 +2807,7 @@ static int KeepOften (void)
         Count = RegsOf (Often[I], V, 0);
         for (K = 0; K < Count; ++K) {
             const VReg* P = &F->V[V[K]];
-            if (P->Static || (!P->Param && (P->Entry || BIT_GET (N8_Blocks[0].In, V[K])))) {
+            if ((P->Static && !N8_Byte) || (!P->Param && (P->Entry || BIT_GET (N8_Blocks[0].In, V[K])))) {
                 break;
             }
             if (P->Param) {
@@ -2991,6 +2991,81 @@ static Node* UsePointer (Node* N, Node* By)
     return N;
 }
 
+static int CountIn (const Node* N, const Node* L)
+{
+    return N == 0 ? 0 : N8_SameTree (N, L) ? 1 : CountIn (N->A, L) + CountIn (N->B, L);
+}
+
+static int InAddresses (const Node* N, const Node* L)
+/* How often is this load a part of an address in the tree? */
+{
+    return N == 0 ? 0 : N->Op == N_LOAD ? CountIn (N->A, L) : InAddresses (N->A, L) + InAddresses (N->B, L);
+}
+
+static int StInAddresses (const Stmt* S, const Node* L)
+{
+    int J, N = (S->Op == S_STORE || GivesAddress (S) ? CountIn (S->A, L) : InAddresses (S->A, L)) + InAddresses (S->B, L);
+    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+        N += InAddresses (S->Arg[J], L);
+    }
+    return N;
+}
+
+static int KeepLoad (Node* N, int At, int In)
+/* A variable in memory that several addresses are made of, one behind the other (a[n].x, a[n].y; p->x, p->y), is read once. In: the
+** tree is a part of an address; At: its statement
+*/
+{
+    if (N == 0) {
+        return 0;
+    }
+    if (In && N->Op == N_LOAD && !N->Vol && N->Size <= 2 && !N8_HasLoad (N, 1)) {
+        int I, J, Count = 0;
+        for (I = At; I < F->StCount && (I == At || F->St[I]->Op != S_LABEL); ++I) {
+            Count += StInAddresses (F->St[I], N);
+            if (IsEnd (F->St[I]) || N8_Changes (F->St[I], N)) {
+                ++I;
+                break;
+            }
+        }
+        if (Count > 1) {
+            int R = N8_NewReg (F, 2);
+            Node* By = N8_Lo (N8_Reg (F, R), N->Size);
+            Stmt* S = N8_NewStmt (S_ASSIGN);
+            F->V[R].Narrow = F->V[R].Uns = N->Size == 1;
+            for (J = At; J < I; ++J) {
+                Stmt* U = F->St[J];
+                int K;
+                U->A = UseInstead (U->A, N, By);
+                U->B = UseInstead (U->B, N, By);
+                for (K = 0; U->Op == S_CALL && K < U->Count; ++K) {
+                    U->Arg[K] = UseInstead (U->Arg[K], N, By);
+                }
+            }
+            S->R = R;
+            S->A = N8_Ext (N, 2, 1);
+            N8_InsertStmt (F, At, S);
+            return 1;
+        }
+    }
+    In |= N->Op == N_LOAD;
+    return KeepLoad (N->A, At, In) || KeepLoad (N->B, At, In);
+}
+
+static int KeepLoads (void)
+{
+    int I, J, Any = 0;
+    for (I = 0; I < F->StCount; ++I) {
+        const Stmt* S = F->St[I];
+        int Done = KeepLoad (S->A, I, S->Op == S_STORE || GivesAddress (S)) || KeepLoad (S->B, I, 0);
+        for (J = 0; !Done && S->Op == S_CALL && J < S->Count; ++J) {
+            Done = KeepLoad (S->Arg[J], I, 0);
+        }
+        Any |= Done;                    /* (the new one is looked at next: its address may be made of others) */
+    }
+    return Any;
+}
+
 static int WideOps (const Node* N)
 /* Operations with 16 bits in a part of the address */
 {
@@ -3067,7 +3142,7 @@ static int KeepAddress (void)
             }
             for (K = 0; K < Count; ++K) {
                 const VReg* R = &F->V[V[K]];
-                if (R->Static || (!R->Param && (R->Entry || BIT_GET (N8_Blocks[0].In, V[K])))) {
+                if (!R->Param && (R->Entry || BIT_GET (N8_Blocks[0].In, V[K]))) {
                     break;
                 }
             }
@@ -3514,6 +3589,9 @@ void N8_Optimize (Fn* Func)
     }
     N8_Lives (F);
     SimplifyWithRanges ();
+    if (N8_Byte && KeepLoads ()) {
+        SimplifyWithRanges ();
+    }
     N8_Liveness (F);
     KeptCount = 0;
     for (I = 0; N8_Byte && I < 20 && KeepAddress (); ++I) {

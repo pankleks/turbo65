@@ -2,7 +2,7 @@
 /*                                                                           */
 /*                                 n816out.c                                 */
 /*                                                                           */
-/*                 65816 code generator: equal code only once                */
+/*                 65816, 65C02, 6502: equal code only once                */
 /*                                                                           */
 /*                                                                           */
 /*                                                                           */
@@ -30,7 +30,8 @@
 
 
 /* n816out.c - 65816 code generator, part 5b: the same instructions at several places of the file become a routine that is called.
-** Only for functions with a --codesize (or #pragma codesize) below 100, and only among those in the same segment. See n816.h
+** Only for functions with a --codesize (or #pragma codesize) below 100, for the 8-bit CPUs below 250, and only among those in the same
+** segment. See n816.h
 */
 
 #include <stdio.h>
@@ -47,6 +48,8 @@
 
 #define LONGEST         60              /* instructions of a routine */
 #define SHORT           12              /* .. of a loop that stays as it is */
+#define LEAST           7               /* 8-bit CPUs: bytes of a routine (shorter ones are only in the way of the longer ones) */
+#define LEAST_LOOP      14              /* .. of one called in a loop, with the normal --codesize: the call and the return take 12 cycles */
 #define WALL            -1              /* an instruction that is not moved */
 
 typedef struct {
@@ -55,6 +58,7 @@ typedef struct {
     int             Id;                 /* the same for the same instructions */
     int             Bytes;
     int             End;                /* RTS or JMP: only as the last one */
+    int             Least;              /* a routine that begins here has at least so many bytes */
 } Item;
 
 static Item*    It;
@@ -86,8 +90,13 @@ static int Moves (const Ins* P)
     return P->Sym == 0 || (P->Sym[0] != 'M' && P->Sym[0] != 'L');       /* (names that only the function knows) */
 }
 
+static int Wanted (const Fn* F)
+{
+    return F->ICount && (IS_SMALL (F) || (N8_Byte && !IS_FAST (F)));
+}
+
 static char* InLoops (const Fn* F)
-/* For each instruction: is it in a very short loop? The calls would take longer than all the rest there */
+/* For each instruction: 1: it is in a loop, 2: in a very short one: the calls would take longer than all the rest there */
 {
     int I, J;
     char* Short = xmalloc (F->ICount + 1);
@@ -96,8 +105,13 @@ static char* InLoops (const Fn* F)
         if (F->I[I].Op >= I_BRA && F->I[I].Op <= I_BVS) {
             for (J = I; J >= 0 && !(F->I[J].Op == I_LABEL && F->I[J].L == F->I[I].L); --J) {
             }
-            if (J >= 0 && I - J <= SHORT) {
-                memset (Short + J, 1, I - J + 1);
+            if (J >= 0) {
+                int K, Kind = I - J <= SHORT ? 2 : 1;
+                for (K = J; K <= I; ++K) {
+                    if (Short[K] < Kind) {
+                        Short[K] = Kind;
+                    }
+                }
             }
         }
     }
@@ -114,7 +128,7 @@ static void Collect (const char* Segment)
     Count = 0;
     memset (Table, 0xFF, sizeof (Table));
     for (F = N8_Fns; F; F = F->Next) {
-        if (F->ICount == 0 || !IS_SMALL (F) || strcmp (F->Seg->Code->SegName, Segment) != 0) {
+        if (!Wanted (F) || strcmp (F->Seg->Code->SegName, Segment) != 0) {
             continue;
         }
         if (Count + F->ICount + 1 > Max) {
@@ -126,8 +140,9 @@ static void Collect (const char* Segment)
             Item* T = &It[Count++];
             T->F = F;
             T->At = I;
-            T->Id = I < F->ICount && !Short[I] && Moves (&F->I[I]) ? 0 : WALL;
+            T->Id = I < F->ICount && Short[I] < 2 && Moves (&F->I[I]) ? 0 : WALL;
             T->Bytes = I < F->ICount ? N8_Length (&F->I[I]) : 0;
+            T->Least = !N8_Byte ? 0 : Short[I] && !IS_SMALL (F) ? LEAST_LOOP : LEAST;
             T->End = I < F->ICount && (F->I[I].Op == I_RTS || F->I[I].Op == I_JMP);
         }
         xfree (Short);
@@ -174,9 +189,12 @@ static int GainOf (int First, int N, int Times)
 static int Apart (int* At, int AtCount, int N, const char* Taken)
 /* Those of the places that are still there and do not overlap. (They are sorted) */
 {
-    int I, J, K = 0, End = -1;
+    int I, J, K = 0, End = -1, Bytes = 0;
+    for (I = 0; I < N; ++I) {
+        Bytes += It[At[0] + I].Bytes;
+    }
     for (I = 0; I < AtCount; ++I) {
-        if (At[I] < End) {
+        if (At[I] < End || Bytes < It[At[I]].Least) {
             continue;
         }
         for (J = 0; J < N && !(Taken && Taken[At[I] + J]); ++J) {
@@ -375,7 +393,7 @@ void N8_Outline (void)
     Fn* F;
     for (F = N8_Fns; F; F = F->Next) {
         const char* Segment;
-        if (F->ICount == 0 || !IS_SMALL (F)) {
+        if (!Wanted (F)) {
             continue;
         }
         Segment = F->Seg->Code->SegName;
@@ -393,7 +411,7 @@ void N8_Outline (void)
         }
     }
     for (F = N8_Fns; F; F = F->Next) {
-        if (F->ICount && IS_SMALL (F)) {
+        if (Wanted (F)) {
             for (I = J = 0; I < F->ICount; ++I) {
                 if (F->I[I].Op != I_LABEL || F->I[I].L != -1) {
                     F->I[J++] = F->I[I];

@@ -108,7 +108,7 @@ ifndef TARGET
 
 datadir = $(PREFIX)/share/cc65
 
-all lib: $(TARGETS)
+all lib: $(TARGETS) n816
 
 libtest: $(TARGETTEST)
 
@@ -146,6 +146,17 @@ endef # ZIP_recipe
 
 zip:
 	$(foreach dir,$(OUTPUTDIRS),$(ZIP_recipe))
+
+# What the 16-bit code of "cc65 --cpu 65816" needs, for any target: link ../lib/n816.lib before the target's library
+.PHONY: n816
+n816: ../lib/n816.lib
+N816OBJS := $(patsubst %.s,../libwrk/%.o,$(sort $(wildcard n816/*.s)))
+../libwrk/n816/%.o: n816/%.s | ../lib
+	@$(call MKDIR,$(@D))
+	../bin/ca65 -I ../asminc -o $@ $<
+../lib/n816.lib: $(N816OBJS)
+	@$(call RMDIR,$@)
+	../bin/ar65 a $@ $^
 
 $(TARGETS): | ../lib
 	@$(MAKE) $(PD) $@ $(PQ)

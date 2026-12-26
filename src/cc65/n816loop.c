@@ -746,6 +746,20 @@ static int Reenters (const Stmt* S)
     return (S->Op == S_CALL || S->Op == S_ASM) && N8_ProgReenters (F, S);
 }
 
+static int Destroys (const Stmt* S)
+/* Does it leave nothing in A, X and Y? (as in n816loc.c) */
+{
+    return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (S->A));
+}
+
+static int EveryCall;                   /* what SaveAtCalls is about */
+#define IS_OURS(R)      (F->V[R].Twin && (F->V[F->V[R].Twin - 1].IsTwin == TWIN_MEMORY) == EveryCall)
+
+static int IsBarrier (const Stmt* S)
+{
+    return EveryCall ? Destroys (S) : Reenters (S);
+}
+
 static void LiveAfter (int B, int At, unsigned* Live, int Words)
 /* The registers that are alive behind a statement of the block */
 {
@@ -763,10 +777,66 @@ static void LiveAfter (int B, int At, unsigned* Live, int Words)
     }
 }
 
-static int SaveAtCalls (void)
+static void AddUses (const Node* N, long W, long* Uses)
+{
+    if (N) {
+        if (N->Op == N_VREG) {
+            Uses[N->R] += W;
+        }
+        AddUses (N->A, W, Uses);
+        AddUses (N->B, W, Uses);
+    }
+}
+
+static int WithCopies (int* Var)
+/* The variables that may be better in a register between the calls: they are used more often than there are calls. Returns their number */
+{
+    int B, I, J, R, N = 0, Regs = F->VCount, Words = (Regs + 31) / 32 + 1;
+    unsigned* Live = xmalloc (Words * 4);
+    long* Uses = xmalloc ((Regs + 1) * sizeof (long));
+    long* Calls = xmalloc ((Regs + 1) * sizeof (long));
+    memset (Uses, 0, (Regs + 1) * sizeof (long));
+    memset (Calls, 0, (Regs + 1) * sizeof (long));
+    for (B = 0; B < N8_BlockCount; ++B) {
+        int D = N8_Blocks[B].Depth;
+        long W = 1L << (3 * (D < 4 ? D : 4));
+        for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
+            const Stmt* S = F->St[I];
+            AddUses (S->A, W, Uses);
+            AddUses (S->B, W, Uses);
+            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+                AddUses (S->Arg[J], W, Uses);
+            }
+            if (S->R >= 0) {
+                Uses[S->R] += W;
+            }
+            if (Destroys (S)) {
+                LiveAfter (B, I, Live, Words);
+                for (R = 0; R < Regs; ++R) {
+                    if (BIT_GET (Live, R)) {
+                        Calls[R] += W;
+                    }
+                }
+            }
+        }
+    }
+    for (R = 0; R < Regs; ++R) {
+        const VReg* V = &F->V[R];
+        int Slot = F->Slots && V->Param > F->LastSize;                  /* a parameter that the caller has put into memory */
+        Var[R] = V->Size == 2 && (Calls[R] > 0 || Slot) && Uses[R] > Calls[R] + 2 * Slot && !V->Twin && !V->IsTwin &&
+                 !(V->Static && (V->Entry || F->Rec != REC_NO)) && (V->Param || !BIT_GET (N8_Blocks[0].In, R)) && R != F->VArgBase;
+        N += Var[R];
+    }
+    xfree (Live);
+    xfree (Uses);
+    xfree (Calls);
+    return N;
+}
+
+static int SaveAtCalls (int Every)
 /* What lives across a call that may come back to this function has a copy on the C stack: written before the call if it has changed
 ** since the last time, read back behind it. So the variable itself may live anywhere. Where that does not pay, N8_Places gives both
-** the same place. Returns 1 if there are any
+** the same place. Returns 1 if there are any. Every: the same for all calls, and the copy is in memory
 */
 {
     int B, I, J, R, N = 0, Regs = F->VCount, Words = (F->VCount + 31) / 32 + 1, Change;
@@ -775,16 +845,23 @@ static int SaveAtCalls (void)
     unsigned* Clean;                    /* at the beginning of each block: the copy is right */
     int* Var;
     Stmt** Out;
-    if (F->Rec == REC_NO || F->StaticLocals || F->StCount > 3000) {
+    EveryCall = Every;
+    if (Every ? F->Rec == REC_ANYTIME : F->Rec == REC_NO || F->StaticLocals) {
+        return 0;
+    }
+    if (F->StCount > 3000) {
         return 0;
     }
     N8_Liveness (F);
     Live = xmalloc (Words * 4);
     Var = xmalloc ((Regs + 1) * sizeof (int));
     memset (Var, 0, (Regs + 1) * sizeof (int));
+    if (Every) {
+        N = WithCopies (Var);
+    }
     for (B = 0; B < N8_BlockCount; ++B) {
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
-            if (Reenters (F->St[I])) {
+            if (!Every && Reenters (F->St[I])) {
                 LiveAfter (B, I, Live, Words);
                 for (R = 0; R < Regs; ++R) {
                     if (BIT_GET (Live, R) && !F->V[R].Static && R != F->VArgBase) {
@@ -803,7 +880,7 @@ static int SaveAtCalls (void)
     for (R = 0; R < Regs; ++R) {
         if (Var[R]) {
             int V = R, T = NewLike (R);
-            if (F->V[R].Param > F->LastSize && !F->Slots && !F->V[R].Narrow) {      /* the parameter itself is the copy */
+            if (F->V[R].Param > F->LastSize && (F->Slots ? Every : !F->V[R].Narrow)) {      /* the parameter itself is the copy */
                 V = T;
                 T = R;
                 Everywhere (R, V);
@@ -811,7 +888,7 @@ static int SaveAtCalls (void)
             }
             F->V[V].Twin = T + 1;
             F->V[V].Stay = 1;
-            F->V[T].IsTwin = 1;
+            F->V[T].IsTwin = Every ? TWIN_MEMORY : TWIN_STACK;
         }
     }
     xfree (Var);
@@ -837,7 +914,7 @@ static int SaveAtCalls (void)
                         BIT_SET (Now, S->R);
                     }
                 }
-                if (Reenters (S)) {
+                if (IsBarrier (S)) {
                     LiveAfter (B, I, Live, Words);
                     for (J = 0; J < Words; ++J) {
                         Now[J] |= Live[J];
@@ -857,12 +934,12 @@ static int SaveAtCalls (void)
         memcpy (Now, Clean + B * Words, Words * 4);
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
             Stmt* S = F->St[I];
-            int Back = Reenters (S);
+            int Back = IsBarrier (S);
             Out = xrealloc (Out, (N + 1 + 2 * Regs) * sizeof (Stmt*));
             if (Back) {
                 LiveAfter (B, I, Live, Words);
                 for (R = 0; R < Regs; ++R) {
-                    if (F->V[R].Twin && BIT_GET (Live, R) && !BIT_GET (Now, R)) {
+                    if (IS_OURS (R) && BIT_GET (Live, R) && !BIT_GET (Now, R)) {
                         Out[N++] = CopyTo (F->V[R].Twin - 1, R);
                     }
                 }
@@ -875,7 +952,7 @@ static int SaveAtCalls (void)
                 }
             }
             for (R = 0; Back && R < Regs; ++R) {
-                if (F->V[R].Twin && BIT_GET (Live, R)) {
+                if (IS_OURS (R) && BIT_GET (Live, R)) {
                     Out[N++] = CopyTo (R, F->V[R].Twin - 1);
                     BIT_SET (Now, R);
                 }
@@ -920,7 +997,11 @@ void N8_Loops (Fn* Func)
     PostSteps ();
     CountDown ();
     CountToZero ();
-    if (SaveAtCalls ()) {
+    if (SaveAtCalls (0)) {
+        Lives ();
+        DropCopies ();
+    }
+    if (SaveAtCalls (1)) {
         Lives ();
         DropCopies ();
     }

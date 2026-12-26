@@ -464,7 +464,8 @@ static int Transfer (const Ins* P, Bits* L)
         case I_LABEL: case I_ADDR: case I_BRA:
             return 0;
         case I_ZX:
-            OFF (L, L_AH); ON (L, L_AL); ON (L, L_NZ);
+            if (P->M == 2) { OFF (L, L_AH); }           /* (with 8 bits it leaves the high byte as it is) */
+            ON (L, L_AL); ON (L, L_NZ);
             return 0;
         case I_ASM:
             for (I = 0; I < L_VAR; ++I) {

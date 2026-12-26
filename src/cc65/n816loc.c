@@ -344,7 +344,7 @@ static int ByWeight (const void* A, const void* B)
 {
     const VReg* X = &F->V[*(const int*) A];
     const VReg* Y = &F->V[*(const int*) B];
-    long D = Y->Weight * 4 / Y->Size - X->Weight * 4 / X->Size;
+    long D = (Y->Weight + Y->Guest) * 4 / Y->Size - (X->Weight + X->Guest) * 4 / X->Size;
     return D > 0 ? 1 : D < 0 ? -1 : *(const int*) A - *(const int*) B;
 }
 
@@ -353,7 +353,7 @@ static int OnStackOnly (const VReg* V)
     if (F->StaticLocals || V->Static) {
         return 0;                       /* the user says it */
     }
-    return V->IsTwin || F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
+    return V->IsTwin == TWIN_STACK || F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
 }
 
 void N8_Lower (Fn* Func, int MaxTemps)
@@ -492,6 +492,14 @@ void N8_Places (Fn* Func)
     /* registers */
     OwnFirst = F->OwnSize;
     for (I = 0; I < F->VCount; ++I) {
+        F->V[I].Guest = 0;
+    }
+    for (I = 0; I < F->VCount; ++I) {
+        if (F->V[I].Twin && F->V[I].Stay) {
+            F->V[F->V[I].Twin - 1].Guest += F->V[I].Weight;
+        }
+    }
+    for (I = 0; I < F->VCount; ++I) {
         VReg* V = &F->V[I];
         V->Loc = -1;
         V->OnStack = 0;
@@ -554,7 +562,7 @@ void N8_Places (Fn* Func)
     for (I = 0; I < F->VCount; ++I) {
         VReg* V = &F->V[I];
         if (V->Twin && V->Stay && V->Weight) {
-            V->OnStack = 1;
+            V->OnStack = F->V[V->Twin - 1].OnStack;
             V->Loc = F->V[V->Twin - 1].Loc;
         }
     }

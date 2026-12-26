@@ -146,7 +146,10 @@ typedef struct {
     int             Reg;                /* 1 + REG_xxx: it shall live there, 0: in memory */
     int             Twin;               /* 1 + the register on the C stack that keeps the value while a call may come back to the function */
     int             Stay;               /* .. and it lives there too, all the time */
-    int             IsTwin;
+    int             IsTwin;             /* this is such a register: on the C stack, or in memory for calls that do not come back */
+#define TWIN_STACK      1
+#define TWIN_MEMORY     2
+    long            Guest;              /* the weight of those that live in its place */
     int             Param;              /* 1 + its offset among the parameters, 0: no parameter */
     Sym8*           Home;               /* the parameter */
 } VReg;

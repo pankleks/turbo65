@@ -58,6 +58,9 @@ extern unsigned ProgInfoFlags;
 void OptStr (unsigned char Type, const StrBuf* Text);
 /* Add a string option */
 
+void OptProgramInfo (const StrBuf* Comment);
+/* Evaluate a comment that may be "program-info: words" */
+
 void OptComment (const StrBuf* Comment);
 /* Add a comment */
 

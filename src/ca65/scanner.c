@@ -60,6 +60,7 @@
 #include "istack.h"
 #include "listing.h"
 #include "macro.h"
+#include "options.h"
 #include "toklist.h"
 #include "scanner.h"
 
@@ -1506,6 +1507,19 @@ CharAgain:
 
         case ';':
             NextChar ();
+            if (Source->Next == 0) {
+                /* In the main file: "; program-info: words"? */
+                StrBuf Comment = AUTO_STRBUF_INITIALIZER;
+                while (C == ';' || C == ' ') {
+                    NextChar ();
+                }
+                while (C != '\n' && C != EOF) {
+                    SB_AppendChar (&Comment, C);
+                    NextChar ();
+                }
+                OptProgramInfo (&Comment);
+                SB_Done (&Comment);
+            }
             while (C != '\n' && C != EOF) {
                 NextChar ();
             }

@@ -108,9 +108,10 @@ void OptStr (unsigned char Type, const StrBuf* Text)
 
 
 
-static void ProgramInfo (const StrBuf* Comment)
+void OptProgramInfo (const StrBuf* Comment)
 /* .fopt comment, "program-info: words" tells the 65816 code generator of cc65
-** what the code in this file does (see ld65 --program-info-out):
+** what the code in this file does (see ld65 --program-info-out). A comment line
+** "; program-info: words" in the main file does the same:
 **
 **   plain          It calls only functions that it names, not in an interrupt
 **   pointers       It also calls functions through pointers, or changes the stack
@@ -126,7 +127,7 @@ static void ProgramInfo (const StrBuf* Comment)
     memcpy (Text, SB_GetConstBuf (Comment), SB_GetLen (Comment));
     Text[SB_GetLen (Comment)] = '\0';
     if (strncmp (Text, Key, sizeof (Key) - 1) == 0) {
-        for (Word = strtok (Text + sizeof (Key) - 1, " ,"); Word; Word = strtok (0, " ,")) {
+        for (Word = strtok (Text + sizeof (Key) - 1, " ,\t\r"); Word; Word = strtok (0, " ,\t\r")) {
             ProgInfoFlags |= OBJ_FLAGS_PROGINFO;
             if (strcmp (Word, "pointers") == 0) {
                 ProgInfoFlags |= OBJ_FLAGS_POINTERS;
@@ -145,7 +146,7 @@ static void ProgramInfo (const StrBuf* Comment)
 void OptComment (const StrBuf* Comment)
 /* Add a comment */
 {
-    ProgramInfo (Comment);
+    OptProgramInfo (Comment);
     NewOption (OPT_COMMENT, GetStrBufId (Comment));
 }
 

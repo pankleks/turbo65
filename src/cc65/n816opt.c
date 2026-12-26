@@ -2612,6 +2612,7 @@ static int64_t OftenUses[200];             /* how often each is used, 8 times mo
 static int OftenBlock[200];
 static const Node* OftenIn[200];        /* the value that it was a part of */
 static int OftenCount;
+static int OftenPart;                    /* 8-bit CPUs: what is in X or Y is lost at a call */
 
 static int64_t LoopWeight (int Block)
 {
@@ -2642,8 +2643,8 @@ static void NoteOften (Node* N, const Node* In, int Block)
             if (In && In->Op == N_ADD && In->B->Op != N_VREG && In->A->Op != N_VREG && In->B->Op != N_LOAD) {
                 In = N;
             }
-            if (OftenBlock[I] != Block || (OftenIn[I] != In && !(OftenIn[I] && In && N8_SameTree (OftenIn[I], In)))) {
-                OftenBlock[I] = Block;
+            if (OftenBlock[I] != Block + OftenPart || (OftenIn[I] != In && !(OftenIn[I] && In && N8_SameTree (OftenIn[I], In)))) {
+                OftenBlock[I] = Block + OftenPart;
                 OftenIn[I] = In;
                 OftenUses[I] += LoopWeight (Block);
             }
@@ -2712,6 +2713,12 @@ static Node* NewValue (Node* N, const Stmt* S)
             M = UseInstead (M, Kept[I], N8_Reg (F, KeptReg[I]));
         }
     }
+    if (N8_Byte) {
+        int A[2], B[2];
+        if (RegsOf (M, A, 0) > RegsOf (N, B, 0)) {                      /* (a second number of 16 bits to add) */
+            return N;
+        }
+    }
     return Costs (M) <= Costs (N) + 5 ? M : N;
 }
 
@@ -2769,7 +2776,7 @@ static int KeepOften (void)
 {
     int B, I, J, K, Best = -1, V[2], Count;
     int64_t Gain = 5;
-    OftenCount = 0;
+    OftenCount = OftenPart = 0;
     for (B = 0; B < N8_BlockCount; ++B) {
         for (I = N8_Blocks[B].First; I < N8_Blocks[B].End; ++I) {
             const Stmt* S = F->St[I];
@@ -2781,6 +2788,9 @@ static int KeepOften (void)
             NoteOften (S->B, 0, B);
             for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
                 NoteOften (S->Arg[J], 0, B);
+            }
+            if (N8_Byte && S->Op == S_CALL) {
+                OftenPart += N8_BlockCount;
             }
         }
     }

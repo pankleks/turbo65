@@ -46,6 +46,9 @@ void N8_Rec (rop_t Op, unsigned Flags, unsigned long Val, long Offs, uintptr_t L
 void N8_RecSwitch (struct Collection* Nodes, unsigned DefaultLabel, unsigned Depth);
 void N8_RecAsm (const char* Text);
 void N8_OwnStatic (unsigned Label, unsigned Size);      /* a static variable inside of a function */
+struct ExprDesc;
+void N8_LocalOf (const struct ExprDesc* Expr);          /* the next address on the C stack is that of this expression */
+void N8_RecAddr (rop_t Op, long Offs);
 void N8_Local (int Offs, unsigned Size);                /* an automatic variable begins */
 unsigned N8_Pos (void);                                 /* the number of operations so far */
 void N8_Truncate (unsigned Pos);

@@ -168,6 +168,15 @@ static ROp* NewOp (rop_t Op)
     return O;
 }
 
+static int Base, HasBase;
+
+void N8_LocalOf (const ExprDesc* Expr)
+/* An offset alone is not enough: &a[8] of int a[8] is behind a, and that is where another variable begins */
+{
+    HasBase = N8 && Expr->Sym && (Expr->Sym->Flags & SC_STORAGEMASK) == SC_AUTO && (Expr->Flags & E_MASK_LOC) == E_LOC_STACK;
+    Base = HasBase ? Expr->Sym->V.Offs : 0;
+}
+
 void N8_Rec (rop_t Op, unsigned Flags, unsigned long Val, long Offs, uintptr_t Label)
 {
     ROp* O = NewOp (Op);
@@ -214,6 +223,12 @@ void N8_RecSwitch (Collection* Nodes, unsigned DefaultLabel, unsigned Depth)
     O->Val = Depth;
     O->Label = DefaultLabel;
     O->P = C;
+}
+
+void N8_RecAddr (rop_t Op, long Offs)
+{
+    N8_Rec (Op, 0, HasBase, Offs, (uintptr_t) (intptr_t) Base);
+    HasBase = 0;
 }
 
 void N8_RecAsm (const char* Text)
@@ -766,10 +781,15 @@ static Node* StaticAddr (unsigned Flags, uintptr_t Label, long Offs)
     }
 }
 
-static Node* LocalAddr (int Off)
-/* The address of the automatic variable or parameter at the offset */
+static Node* LocalAddr (int Off, const ROp* O)
+/* The address of the automatic variable or parameter at the offset. O: it may say of which one */
 {
     Sym8* S;
+    for (S = F->Locals; O && O->Val && S; S = S->Next) {
+        if (S->Active && S->Off == (int) O->Label) {
+            return N8_Addr (S, Off - S->Off);
+        }
+    }
     for (S = F->Locals; S; S = S->Next) {
         if (S->Active && Off >= S->Off && Off < S->Off + S->Size) {
             return N8_Addr (S, Off - S->Off);
@@ -1069,7 +1089,7 @@ static void Step (int At)
                     break;
                 }
             }
-            P = K < SN ? Stk[K].N : Load (LocalAddr (O->Offs), O->Flags);
+            P = K < SN ? Stk[K].N : Load (LocalAddr (O->Offs, 0), O->Flags);
             break;
 
         case R_GETIND:
@@ -1077,7 +1097,7 @@ static void Step (int At)
             break;
 
         case R_LEASP:
-            P = LocalAddr (O->Offs);
+            P = LocalAddr (O->Offs, O);
             break;
 
         case R_LEAVARIADIC:
@@ -1095,7 +1115,7 @@ static void Step (int At)
             if (O->Flags & CF_CONST) {
                 P = N8_Const ((long) O->Val, SizeOfFlags (O->Flags) == 4 ? 4 : 2);
             }
-            StoreTo (LocalAddr (O->Offs), P, O->Flags, 0);
+            StoreTo (LocalAddr (O->Offs, 0), P, O->Flags, 0);
             break;
 
         case R_PUTIND:
@@ -1135,7 +1155,7 @@ static void Step (int At)
 
         case R_ADDLOCAL:
         case R_ADDSTATIC:
-            N = Load (O->Op == R_ADDLOCAL ? LocalAddr (O->Offs) : StaticAddr (O->Flags, O->Label, O->Offs), O->Flags);
+            N = Load (O->Op == R_ADDLOCAL ? LocalAddr (O->Offs, 0) : StaticAddr (O->Flags, O->Label, O->Offs), O->Flags);
             K = SizeOfFlags (O->Flags) == 4 ? 4 : 2;
             P = N8_Node (N_ADD, K, ToSize (P, K, Uns), N);
             break;
@@ -1145,7 +1165,7 @@ static void Step (int At)
             break;
 
         case R_ADDEQLOCAL: case R_SUBEQLOCAL:
-            AddEq (O, PLive, LocalAddr (O->Offs), O->Op == R_SUBEQLOCAL);
+            AddEq (O, PLive, LocalAddr (O->Offs, 0), O->Op == R_SUBEQLOCAL);
             break;
 
         case R_ADDEQIND: case R_SUBEQIND:
@@ -1153,7 +1173,7 @@ static void Step (int At)
             break;
 
         case R_ADDADDRLOCAL:
-            P = N8_Node (N_ADD, 2, LocalAddr (O->Offs), ToSize (P, 2, 1));
+            P = N8_Node (N_ADD, 2, LocalAddr (O->Offs, O), ToSize (P, 2, 1));
             break;
 
         case R_ADDADDRSTATIC:
@@ -1253,7 +1273,7 @@ static void Step (int At)
         case R_GE:   Binary (O, N_GE, N_UGE);   break;
 
         case R_INITAUTO:
-            Copy (LocalAddr (O->SP), N8_Addr (N8_DataSym (F, (unsigned) O->Label), 0), (long) O->Val);
+            Copy (LocalAddr (O->SP, 0), N8_Addr (N8_DataSym (F, (unsigned) O->Label), 0), (long) O->Val);
             break;
 
         case R_INITSTATIC:

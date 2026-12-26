@@ -94,6 +94,7 @@ static void LoadAddress (unsigned Flags, ExprDesc* Expr)
             break;
 
         case E_LOC_STACK:
+            N8_LocalOf (Expr);
             g_leasp (Expr->IVal);
             break;
 

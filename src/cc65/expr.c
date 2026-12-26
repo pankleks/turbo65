@@ -3000,6 +3000,7 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
                         g_inc (flags | CF_CONST, Expr->IVal);
                     } else if (ED_IsLocStack (Expr)) {
                         /* Local stack address */
+                        N8_LocalOf (Expr);
                         g_addaddr_local (flags, Expr->IVal);
                     } else {
                         /* Static address */
@@ -3018,6 +3019,7 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
                         g_inc (flags | CF_CONST, Expr2.IVal);
                     } else if (ED_IsLocStack (&Expr2)) {
                         /* Local stack address */
+                        N8_LocalOf (&Expr2);
                         g_addaddr_local (flags, Expr2.IVal);
                     } else {
                         /* Static address */
@@ -3107,6 +3109,7 @@ static void parseadd (ExprDesc* Expr, int DoArrayRef)
                 } else if (lscale == 1) {
                     if (ED_IsLocStack (Expr)) {
                         /* Constant address */
+                        N8_LocalOf (Expr);
                         g_addaddr_local (flags, Expr->IVal);
                     } else {
                         g_addaddr_static (flags, Expr->Name, Expr->IVal);

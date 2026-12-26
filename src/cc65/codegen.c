@@ -971,7 +971,7 @@ void g_leasp (int Offs)
 /* Fetch the address of the specified symbol into the primary register */
 {
     if (N8) {
-        N8_Rec (R_LEASP, 0, 0, Offs, 0);
+        N8_RecAddr (R_LEASP, Offs);
         return;
     }
     unsigned char Lo, Hi;
@@ -2340,7 +2340,7 @@ void g_addaddr_local (unsigned flags attribute ((unused)), int offs)
 /* Add the address of a local variable to ax */
 {
     if (N8) {
-        N8_Rec (R_ADDADDRLOCAL, 0, 0, offs, 0);
+        N8_RecAddr (R_ADDADDRLOCAL, offs);
         return;
     }
     unsigned L = 0;

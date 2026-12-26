@@ -431,6 +431,9 @@ static void Areas (void)
                 }
             }
         }
+        for (J = 0; F->Rec == REC_CALLS && J < F->ArgSize && J < 1024; ++J) {
+            Area[K].Known[J] = 0;       /* the arguments of functions that may come back here: they read them */
+        }
         Next += Top;
     }
 }
@@ -659,6 +662,12 @@ static int Transfer (const Ins* P, Bits* L)
         case I_TDC:             Def = 1 << L_AL | 1 << L_AH | NZ_; break;
         case I_XBA:             Use = 1 << L_AL | 1 << L_AH; Def = Use | NZ_; break;
         case I_CLC: case I_SEC: Def = C_; break;
+        case I_PHA:
+            ON (L, L_AL);
+            return 0;
+        case I_PLA:                     /* (never without the other one) */
+            L->B[0] &= ~(unsigned) (DA_ | NZ_);
+            return 0;
         case I_MVN:
             ON (L, L_AL); ON (L, L_AH); ON (L, L_X); ON (L, L_Y); ON (L, L_XW); ON (L, L_YW);
             return 0;
@@ -950,6 +959,11 @@ static void Learn (const Ins* P, Known* K)
             break;
         case I_CPX: case I_CPY: case I_BIT: case I_TSB: case I_TRB:
             K->Flags = 0;
+            break;
+        case I_PHA:
+            break;
+        case I_PLA:
+            ToA (K, -1, 1, P->M);
             break;
         default:
             memset (K, 0, sizeof (Known));
@@ -1791,7 +1805,8 @@ static int Cycles (const Ins* I)
         case I_LABEL: case I_ADDR: return 0;
         case I_ZX:      return 4 + 2 * M16;
         case I_ASM:     return 8;
-        case I_REP: case I_SEP: case I_XBA: return 6;
+        case I_REP: case I_SEP: case I_XBA: case I_PHA: return 6;
+        case I_PLA:     return 8;
         case I_JSR:     return I->Sym[0] == 'n' ? RoutineCycles (I->Sym) : 24;          /* (with the RTS) */
         case I_RTS:     return 0;
         case I_JMP: case I_BRA: return 6;
@@ -1900,7 +1915,7 @@ void N8_Print (const Fn* Fu, FILE* Out)
         "", "and", "", "", "lda", "sta", "ldx", "stx", "ldy", "sty", "stz", "adc", "sbc", "and", "ora", "eor", "cmp", "cpx", "cpy",
         "inc", "dec", "asl", "lsr", "rol", "ror", "tsb", "trb", "bit", "inx", "iny", "dex", "dey", "tax", "tay", "txa", "tya", "txy",
         "tyx", "tdc", "xba", "clc", "sec", "mvn", "jsr", "jmp", "jmp", "rts", "bra", "beq", "bne", "bcc", "bcs", "bmi", "bpl", "bvc",
-        "bvs", "rep", "sep"
+        "bvs", "rep", "sep", "pha", "pla"
     };
     int I, M = Fu->EntryM, X = Fu->EntryX;
     if (N8_Byte) {

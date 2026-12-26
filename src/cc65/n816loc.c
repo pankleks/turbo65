@@ -406,6 +406,12 @@ static int ByWeight (const void* A, const void* B)
     return D > 0 ? 1 : D < 0 ? -1 : *(const int*) A - *(const int*) B;
 }
 
+static int InSlot (const Sym8* S)
+/* Does the parameter stay where the caller has put it? */
+{
+    return S->Param && F->Slots && S->Off >= F->LastSize && F->Rec != REC_CALLS;
+}
+
 static int OnStackOnly (const VReg* V)
 {
     if (F->StaticLocals || V->Static) {
@@ -550,12 +556,12 @@ void N8_Places (Fn* Func)
             S->Loc = -1;
             continue;
         }
-        if (S->Param && F->Slots && S->Off >= F->LastSize) {
+        if (InSlot (S)) {
             S->OnStack = 0;
             S->Loc = F->PLoc + N8_ParamSlot (F, S->Off);
             continue;
         }
-        if (S->Param && S->Off >= ParamStack) {
+        if (S->Param && S->Off >= ParamStack && !F->Slots) {
             S->OnStack = 1;
             S->Loc = -2;                /* where the caller put it: N8_Places' end */
             continue;
@@ -565,7 +571,7 @@ void N8_Places (Fn* Func)
         do {                            /* sharing memory with those of other blocks */
             Again = 0;
             for (T = F->Locals; T != S; T = T->Next) {
-                if (T->Taken && T->Loc >= 0 && !(T->Param && F->Slots && T->Off >= F->LastSize) && S->Loc < T->Loc + T->Size && T->Loc < S->Loc + S->Size &&
+                if (T->Taken && T->Loc >= 0 && !InSlot (T) && S->Loc < T->Loc + T->Size && T->Loc < S->Loc + S->Size &&
                     !(S->Off < T->Off + T->Size && T->Off < S->Off + S->Size)) {
                     S->Loc = T->Loc + T->Size;
                     Again = 1;
@@ -589,7 +595,7 @@ void N8_Places (Fn* Func)
             F->OwnSize = StackVars;
         }
         for (S = F->Locals; S; S = S->Next) {
-            if (S->Taken && S->Loc >= 0 && !(S->Param && F->Slots && S->Off >= F->LastSize)) {
+            if (S->Taken && S->Loc >= 0 && !InSlot (S)) {
                 S->Loc += Base;
             }
         }
@@ -619,7 +625,7 @@ void N8_Places (Fn* Func)
             continue;                   /* below */
         } else if (V->Reg) {
             V->Loc = LOC_REG + V->Reg - 1;
-        } else if (V->Param > F->LastSize && F->Slots) {
+        } else if (V->Param > F->LastSize && F->Slots && !(F->Rec == REC_CALLS && OnStackOnly (V))) {
             V->Loc = F->PLoc + N8_ParamSlot (F, V->Param - 1);
         } else if (V->Param && !F->Slots && OnStackOnly (V) && (V->Cross || V->Weight <= 2) && !V->Narrow && V->Param - 1 >= ParamStack && !Far) {
             V->OnStack = 1;
@@ -630,6 +636,11 @@ void N8_Places (Fn* Func)
     }
     qsort (List, N, sizeof (int), ByWeight);
     ZFirst = F->ZBase;
+    for (I = 0; F->Slots && F->Rec == REC_CALLS && I < F->VCount; ++I) {
+        if (F->V[I].Param > F->LastSize && F->V[I].Entry && F->V[I].Loc < 0) {
+            ZFirst = F->ZBase + F->PSize;       /* (the entry code copies it from there) */
+        }
+    }
     if (F->Slots && LOC_KIND (F->PLoc) == LOC_ZP) {
         for (S = F->Locals; S; S = S->Next) {
             if (S->Param && S->Taken) {

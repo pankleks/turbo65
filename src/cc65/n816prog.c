@@ -343,8 +343,9 @@ static int IsFast (const PFn* F)
 }
 
 static int HasSlots (const PFn* F)
+/* Do the arguments have fixed places? (8 bits: with recursion too, what lives over the calls is copied to the C stack then) */
 {
-    return IsFast (F) && !F->Cyclic && !(F->InMain && F->InIrq);
+    return IsFast (F) && (N8_Byte || !F->Cyclic) && !(F->InMain && F->InIrq);
 }
 
 static int SizeFor (const PFn* F, int What)
@@ -842,6 +843,8 @@ static int LeavesByAsm (const Fn* F)
 void N8_ProgFn (Fn* F)
 {
     const PFn* K = N8_ProgIn ? Known (F->Name) : 0;
+    int I;
+    F->ArgSize = 0;
     if (N8_ProgOut) {                           /* how much would it like to have? */
         const Sym8* S;
         F->Rec = K == 0 ? REC_NO : K->InMain && K->InIrq ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
@@ -877,6 +880,11 @@ void N8_ProgFn (Fn* F)
     F->ZSize = K->ZSize;
     F->ABase = K->ABase;
     F->ASize = K->ASize;
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Group == K->Group && P[I].PSize > F->ArgSize) {
+            F->ArgSize = P[I].PSize;
+        }
+    }
     if (F->Slots) {
         F->PSize = K->PSize;
         F->PLoc = K->PSize <= K->ZSize ? LOC_ZP + K->ZBase : LOC_ABS + K->ABase;

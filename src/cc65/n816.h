@@ -232,7 +232,8 @@ typedef enum {
     I_LABEL, I_ZX, I_ASM, I_ADDR,
     I_LDA, I_STA, I_LDX, I_STX, I_LDY, I_STY, I_STZ, I_ADC, I_SBC, I_AND, I_ORA, I_EOR, I_CMP, I_CPX, I_CPY, I_INC, I_DEC, I_ASL,
     I_LSR, I_ROL, I_ROR, I_TSB, I_TRB, I_BIT, I_INX, I_INY, I_DEX, I_DEY, I_TAX, I_TAY, I_TXA, I_TYA, I_TXY, I_TYX, I_TDC, I_XBA,
-    I_CLC, I_SEC, I_MVN, I_JSR, I_JMP, I_JMPX, I_RTS, I_BRA, I_BEQ, I_BNE, I_BCC, I_BCS, I_BMI, I_BPL, I_BVC, I_BVS, I_REP, I_SEP
+    I_CLC, I_SEC, I_MVN, I_JSR, I_JMP, I_JMPX, I_RTS, I_BRA, I_BEQ, I_BNE, I_BCC, I_BCS, I_BMI, I_BPL, I_BVC, I_BVS, I_REP, I_SEP,
+    I_PHA, I_PLA                        /* (8-bit CPUs) */
 } iop_t;
 typedef enum { AM_NONE, AM_ACC, AM_IMM, AM_MEM, AM_X, AM_Y, AM_IND, AM_INDY } iam_t;
 typedef struct {
@@ -288,6 +289,7 @@ struct Fn {
     int             ABase;              /* and in aframe */
     int             ASize, AFirst;      /* the bytes there, of these parameters */
     int             PLoc, PSize;        /* fast: where its parameters are (LOC_xxx), and their bytes */
+    int         ArgSize;                /* with recursion: bytes of the arguments of the functions that call each other */
     /* results */
     int             ZNeed, ANeed;
     int             StackFrame;         /* bytes of its variables on the C stack */

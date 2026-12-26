@@ -3469,27 +3469,126 @@ static void Return (Node* V)
     Op0 (I_RTS);
 }
 
+static int ReadsPlaces (const Node* T, int Loc, int Size)
+{
+    for (; T && Size > 0; ++Loc, --Size) {
+        if (UsesPlace (T, Loc, 0)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void PushArg (Node* A)
+/* The value to the CPU's stack */
+{
+    int K;
+    LoadAX (Ready (A), A->Size);
+    for (K = 0; K < A->Size; ++K) {
+        if (K == 1) {
+            Op0 (I_TXA);
+        } else if (K > 1) {
+            Opnd O = StaticPlace (LOC_SCRATCH + K - 2);
+            OpM (I_LDA, &O, 0);
+        }
+        Op0 (I_PHA);
+        NewA ();
+    }
+    TempUsed = CacheCount = 0;
+    Pin[REG_X] = Pin[REG_Y] = 0;
+}
+
+static int SlotArgs (Stmt* S, int N, int Loc)
+/* The first N arguments to their fixed places. With recursion these may be places that other arguments are read from: they come first, or
+** wait on the CPU's stack. Is the last argument there?
+*/
+{
+    signed char State[64];              /* 0: to do, 1: on the stack, 2: done */
+    int Place[64], Order[64];
+    int I, J, Pushed = 0, Left = N;
+    if (S->Count > 64) {
+        Failed = __LINE__;
+        return 0;
+    }
+    memset (State, 0, sizeof (State));
+    for (I = 0; I < N; ++I) {
+        Place[I] = Loc;
+        Loc += S->Arg[I]->Size == 4 ? 4 : 2;
+    }
+    while (Left && !Failed) {
+        int Reader = -1;
+        for (I = 0; I < N; ++I) {
+            if (State[I]) {
+                continue;
+            }
+            for (J = S->Count - 1; J >= 0; --J) {
+                if (J != I && State[J] == 0 && ReadsPlaces (S->Arg[J], Place[I], S->Arg[I]->Size)) {
+                    break;
+                }
+            }
+            if (J < 0) {
+                break;
+            }
+            Reader = J > Reader ? J : Reader;           /* (the last one first: it has to be the lowest one there) */
+        }
+        if (I < N) {
+            Node* A = S->Arg[I];
+            Dest D = ToVar (Fixed (Place[I], A->Size)->R);
+            F->V[D.R].Temp = 0;
+            Wide (Ready (A), &D);
+            TempUsed = CacheCount = 0;
+            Pin[REG_X] = Pin[REG_Y] = 0;
+            State[I] = 2;
+            --Left;
+        } else {
+            PushArg (S->Arg[Reader]);
+            State[Reader] = 1;
+            Order[Pushed++] = Reader;
+            Left -= Reader < N;
+        }
+    }
+    while (Pushed > 0 && Order[Pushed - 1] < N) {
+        Node* A = S->Arg[Order[--Pushed]];
+        Dest D = ToVar (Fixed (Place[Order[Pushed]], A->Size)->R);
+        F->V[D.R].Temp = 0;
+        for (J = A->Size - 1; J >= 0; --J) {
+            Op0 (I_PLA);
+            NewA ();
+            PutA (&D, J);
+        }
+    }
+    return Pushed;
+}
+
+static void PopLast (int Size)
+/* .. the last argument from there to the registers */
+{
+    for (; Size > 2; --Size) {
+        Opnd O = StaticPlace (LOC_SCRATCH + Size - 3);
+        Op0 (I_PLA);
+        NewA ();
+        OpM (I_STA, &O, 0);
+    }
+    if (Size == 2) {
+        Op0 (I_PLA);
+        Op0 (I_TAX);
+        Lose (REG_X);
+    }
+    Op0 (I_PLA);
+    NewA ();
+}
+
 static void CallFn (Stmt* S)
 {
     int I;
     Callee K;
     int Fast = S->S && N8_ProgCall (S->S->Name, &K);
     int Bytes = 0;
-    int N = S->Count - (S->Last ? 1 : 0);
+    int N = S->Count - (S->Last ? 1 : 0), Popped = 0;
     Node* Last = S->Last ? S->Arg[N] : 0;
     Ins* J;
     if (Fast && K.Slots) {
-        int Slot = 0;
-        for (I = 0; I < N; ++I) {
-            Node* A = S->Arg[I];
-            Node* P = Fixed (K.PLoc + Slot, A->Size);
-            Dest D = ToVar (P->R);
-            F->V[P->R].Temp = 0;
-            Wide (Ready (A), &D);
-            Slot += A->Size == 4 ? 4 : 2;
-            TempUsed = CacheCount = 0;
-            Pin[REG_X] = Pin[REG_Y] = 0;
-        }
+        Popped = SlotArgs (S, N, K.PLoc);
     } else {
         if (S->A) {
             Opnd O;
@@ -3529,7 +3628,9 @@ static void CallFn (Stmt* S)
             Lose (REG_Y);
         }
     }
-    if (Last) {
+    if (Popped) {
+        PopLast (Last->Size);
+    } else if (Last) {
         LoadAX (Ready (Last), Last->Size);
     }
     if (S->Variadic) {
@@ -3677,6 +3778,20 @@ static void Switch (Stmt* S)
     xfree (C);
 }
 
+static void SlotCopy (int Slot, int From, Dest D, int Size, int Uns)
+/* A parameter from the place where the caller has put it */
+{
+    Node* T = Fixed (Slot, From);
+    F->V[T->R].Temp = 0;
+    if (From < Size) {
+        T = Mk (N_EXT, Size, T, 0);
+        T->Uns = Uns;
+    }
+    Wide (T, &D);
+    TempUsed = CacheCount = 0;
+    Pin[REG_X] = Pin[REG_Y] = 0;
+}
+
 static void Entry (void)
 /* The parameters to their places */
 {
@@ -3762,6 +3877,18 @@ static void Entry (void)
         }
     }
     if (F->Slots) {
+        for (I = 0; F->Rec == REC_CALLS && I < F->VCount; ++I) {
+            const VReg V = F->V[I];
+            int Slot = F->PLoc + N8_ParamSlot (F, V.Param - 1);
+            if (V.Param > F->LastSize && V.Entry && V.Loc >= 0 && (V.OnStack || V.Loc != Slot)) {
+                SlotCopy (Slot, V.Narrow ? 1 : V.Size, ToVar (I), V.Size, V.Uns);
+            }
+        }
+        for (S = F->Locals; F->Rec == REC_CALLS && S; S = S->Next) {
+            if (S->Param && S->Taken && S->Off >= F->LastSize) {
+                SlotCopy (F->PLoc + N8_ParamSlot (F, S->Off), S->Size, ToMem (AddrNode (S, 0), S->Size, 0), S->Size, 1);
+            }
+        }
         return;
     }
     for (I = 0; I < F->VCount; ++I) {

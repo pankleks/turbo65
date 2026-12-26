@@ -77,7 +77,7 @@ static unsigned Hash (const Ins* P)
 static int Moves (const Ins* P)
 /* May it be in a routine? */
 {
-    if (P->Op == I_LABEL || P->Op == I_ASM || P->Op == I_ADDR || P->Op == I_JMPX || (P->Op >= I_BRA && P->Op <= I_BVS)) {
+    if (P->Op == I_LABEL || P->Op == I_ASM || P->Op == I_ADDR || P->Op == I_JMPX || P->Op == I_PHA || P->Op == I_PLA || (P->Op >= I_BRA && P->Op <= I_BVS)) {
         return 0;
     }
     if (P->Op == I_JSR && N8_IsSetjmp (P->Sym)) {

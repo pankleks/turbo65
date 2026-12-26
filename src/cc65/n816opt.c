@@ -2695,10 +2695,56 @@ static Node* NewValue (Node* N, const Stmt* S)
     return Costs (M) <= Costs (N) + 5 ? M : N;
 }
 
+static Node* UseOften (Node* N, Node* By)
+{
+    return UseInstead (N, Often[0], By);
+}
+
+static void Follow (Node* (*Use) (Node*, Node*))
+/* Often[0] gets a register that has the value whenever it is used; Use () puts it into a tree */
+{
+    Node* Value = Often[0];
+    int I, J, V[2], Count = RegsOf (Value, V, 0), R = N8_NewReg (F, 2);
+    Stmt** New = xmalloc ((2 * F->StCount + 2) * sizeof (Stmt*));
+    Node* By = N8_Reg (F, R);
+    int N = 0;
+    N8_Range (Value, &F->V[R].Min, &F->V[R].Max);
+    F->V[R].Least = F->V[R].Min;
+    F->V[R].Most = F->V[R].Max;
+    if (F->V[V[0]].Param || (Count == 2 && F->V[V[1]].Param)) {
+        Stmt* T = N8_NewStmt (S_ASSIGN);
+        T->R = R;
+        T->A = Value;
+        New[N++] = T;
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        S->A = Use (S->A, By);
+        S->B = Use (S->B, By);
+        for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+            S->Arg[J] = Use (S->Arg[J], By);
+        }
+        New[N++] = S;
+        if (S->R >= 0 && (S->R == V[0] || (Count == 2 && S->R == V[1]))) {
+            Stmt* T = N8_NewStmt (S_ASSIGN);
+            int64_t Step;
+            T->R = R;
+            T->A = MovesBy (S, Value, S->R, &Step) ? Simp (N8_Node (N_ADD, 2, N8_Reg (F, R), N8_Const (Step, 2))) : NewValue (Value, S);
+            New[N++] = T;
+        }
+    }
+    F->StMax = 2 * F->StCount + 2;
+    F->StCount = N;
+    xfree (F->St);
+    F->St = New;
+    Kept[KeptCount] = Value;
+    KeptReg[KeptCount++] = R;
+}
+
 static int KeepOften (void)
 /* The best of them gets a register that always follows the one it is made of. (N8_Liveness was just called) */
 {
-    int B, I, J, K, Best = -1, R, V[2], Count;
+    int B, I, J, K, Best = -1, V[2], Count;
     int64_t Gain = 5;
     OftenCount = 0;
     for (B = 0; B < N8_BlockCount; ++B) {
@@ -2750,44 +2796,8 @@ static int KeepOften (void)
     if (Best < 0) {
         return 0;
     }
-    Count = RegsOf (Often[Best], V, 0);
-    R = N8_NewReg (F, 2);
-    N8_Range (Often[Best], &F->V[R].Min, &F->V[R].Max);
-    F->V[R].Least = F->V[R].Min;
-    F->V[R].Most = F->V[R].Max;
-    {
-        Stmt** New = xmalloc ((2 * F->StCount + 2) * sizeof (Stmt*));
-        Node* By = N8_Reg (F, R);
-        int N = 0;
-        if (F->V[V[0]].Param || (Count == 2 && F->V[V[1]].Param)) {
-            Stmt* T = N8_NewStmt (S_ASSIGN);
-            T->R = R;
-            T->A = Often[Best];
-            New[N++] = T;
-        }
-        for (I = 0; I < F->StCount; ++I) {
-            Stmt* S = F->St[I];
-            S->A = UseInstead (S->A, Often[Best], By);
-            S->B = UseInstead (S->B, Often[Best], By);
-            for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
-                S->Arg[J] = UseInstead (S->Arg[J], Often[Best], By);
-            }
-            New[N++] = S;
-            if (S->R >= 0 && (S->R == V[0] || (Count == 2 && S->R == V[1]))) {
-                Stmt* T = N8_NewStmt (S_ASSIGN);
-                int64_t By;
-                T->R = R;
-                T->A = MovesBy (S, Often[Best], S->R, &By) ? Simp (N8_Node (N_ADD, 2, N8_Reg (F, R), N8_Const (By, 2))) : NewValue (Often[Best], S);
-                New[N++] = T;
-            }
-        }
-        F->StMax = 2 * F->StCount + 2;
-        F->StCount = N;
-        xfree (F->St);
-        F->St = New;
-    }
-    Kept[KeptCount] = Often[Best];
-    KeptReg[KeptCount++] = R;
+    Often[0] = Often[Best];
+    Follow (UseOften);
     return 1;
 }
 

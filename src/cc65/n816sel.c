@@ -3615,6 +3615,34 @@ static void CheckVars (int I)
     }
 }
 
+static int VolatileBytes (const Node* N)
+/* The bytes of volatile objects that the tree reads */
+{
+    return N == 0 ? 0 : (N->Op == N_LOAD && N->Vol ? N->Size : 0) + VolatileBytes (N->A) + VolatileBytes (N->B);
+}
+
+static void CheckVolatile (const Stmt* S, int From)
+/* Do the statement's instructions, from that one on, access the volatile objects as the C program does: each once, with its own size? */
+{
+    int I, N = VolatileBytes (S->A) + VolatileBytes (S->B) + (S->Op == S_STORE && S->Vol ? S->Size : 0);
+    for (I = 0; S->Op == S_CALL && I < S->Count; ++I) {
+        N += VolatileBytes (S->Arg[I]);
+    }
+    for (; From < F->ICount; ++From) {
+        const Ins* P = &F->I[From];
+        if (P->Vol) {
+            int Size = P->Op == I_LDX || P->Op == I_LDY ? P->X : P->M;
+            N -= Size ? Size : 100;
+        }
+    }
+    if (N) {
+        Failed = 1;                     /* (then with a statement of its own for each access) */
+        if (N8_DumpTrees) {
+            fprintf (stderr, "volatile: %d bytes too few\n", N);
+        }
+    }
+}
+
 int N8_Select (Fn* Func, int Bytes)
 {
     int I, J;
@@ -3658,6 +3686,7 @@ int N8_Select (Fn* Func, int Bytes)
     SetVars (0);
     for (I = J = 0; I < F->StCount && !Failed; ++I) {
         Stmt* S = F->St[I];
+        int From = F->ICount;
         TempUsed = 0;
         while (J + 1 < N8_BlockCount && I >= N8_Blocks[J].End) {
             ++J;
@@ -3716,6 +3745,7 @@ int N8_Select (Fn* Func, int Bytes)
                 break;
         }
         CheckVars (I);
+        CheckVolatile (S, From);
     }
     return !Failed;
 }

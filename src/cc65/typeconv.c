@@ -125,9 +125,11 @@ static void DoConversion (ExprDesc* Expr, const Type* NewType, int Explicit)
         ** what we support.
         ** If both sizes are equal, do also leave the value alone.
         ** If the new size is larger, we must convert the value.
-        ** A bit-field must be loaded as such in any case.
+        ** A bit-field must be loaded as such in any case, and a volatile object
+        ** with all of its bits.
         */
-        if (NewBits > OldBits || (IsTypeFragBitField (OldType) && !IsTypeFragBitField (NewType))) {
+        if (NewBits > OldBits || (N8 && NewBits < OldBits && IsQualVolatile (OldType)) ||
+            (IsTypeFragBitField (OldType) && !IsTypeFragBitField (NewType))) {
             /* Load the value into the primary */
             LoadExpr (CF_NONE, Expr);
 

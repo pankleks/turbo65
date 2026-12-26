@@ -1885,7 +1885,8 @@ static void PostInc (ExprDesc* Expr)
 
     } else {
 
-        if (ED_IsLocPrimaryOrExpr (Expr)) {
+        /* (A volatile object is read once, for the value and for the new one) */
+        if (ED_IsLocPrimaryOrExpr (Expr) || (N8 && IsQualVolatile (Expr->Type))) {
 
             /* Do the increment */
             DoInc (Expr, OA_NEED_OLD);
@@ -1944,7 +1945,8 @@ static void PostDec (ExprDesc* Expr)
 
     } else {
 
-        if (ED_IsLocPrimaryOrExpr (Expr)) {
+        /* (A volatile object is read once, for the value and for the new one) */
+        if (ED_IsLocPrimaryOrExpr (Expr) || (N8 && IsQualVolatile (Expr->Type))) {
 
             /* Do the decrement */
             DoDec (Expr, OA_NEED_OLD);

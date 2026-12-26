@@ -2329,8 +2329,7 @@ static int Forward (void)
                         StReplace (U, R, S->A);
                         Change = 1;
                     } else {
-                        if (N == 1 && DeadAfter (K, J, R) && Depth (S->A) < 40 &&
-                            (!N8_HasLoad (S->A, 1) || (J == I + 1 && !StVolatileLoads (U)))) {
+                        if (N == 1 && DeadAfter (K, J, R) && Depth (S->A) < 40 && !N8_HasLoad (S->A, 1)) {
                             StReplace (U, R, S->A);
                             S->Op = S_NOP;
                             S->R = -1;
@@ -2936,6 +2935,95 @@ static void LowVars (void)
     }
 }
 
+/* -- volatile objects: each access of the C program is one of the CPU, with the size of the object --
+**
+** The recorder reads such an object in a statement of its own (r = object), and nothing in this file takes the read apart, moves it into
+** a tree or deletes it. So whatever is done to trees that use r, simplified, duplicated or dropped, there is one read. Only here, when
+** the trees do not change any more, the read goes to its place of use, if the instructions for that use it exactly once. (N8_Select
+** counts the accesses once more.)
+*/
+
+static int UsedOnce (const Node* N, int R)
+/* Do the instructions for the tree read the register, that is in it once, exactly once, and all of it? */
+{
+    switch (N->Op) {
+        case N_VREG:
+            return N->R == R && N->V == 0 && N->Size == F->V[R].Size;
+        case N_ADD: case N_SUB: case N_AND: case N_OR: case N_XOR: case N_SHL: case N_SHR: case N_ASR:
+        case N_EQ: case N_NE: case N_LT: case N_GE: case N_GT: case N_LE: case N_ULT: case N_UGE: case N_UGT: case N_ULE:
+            return N->Size <= 2 && N->A->Size <= 2 && UsedOnce (N8_Uses (N->A, R) ? N->A : N->B, R);
+        case N_EXT: case N_LO: case N_LOAD: case N_NEG: case N_COM:
+            return N->Size <= 2 && N->A->Size <= 2 && UsedOnce (N->A, R);
+        default:
+            return 0;
+    }
+}
+
+static int StUsedOnce (const Stmt* S, int R)
+{
+    int J;
+    switch (S->Op) {
+        case S_ASSIGN:
+            return F->V[S->R].Size <= 2 && UsedOnce (S->A, R);
+        case S_STORE:
+            return S->Size <= 2 && UsedOnce (N8_Uses (S->A, R) ? S->A : S->B, R);
+        case S_BRANCH: case S_SWITCH: case S_RET:
+            return (S->Op != S_RET || F->RetSize <= 2) && S->A->Size <= 2 && UsedOnce (S->A, R);
+        case S_CALL:
+            for (J = 0; J < S->Count && !N8_Uses (S->Arg[J], R); ++J) {
+            }
+            return J < S->Count && S->Arg[J]->Size <= 2 && UsedOnce (S->Arg[J], R);
+        default:
+            return 0;
+    }
+}
+
+static void VolatileReads (void)
+{
+    int I, J, K;
+    int* Uses = xmalloc ((F->VCount + 1) * sizeof (int));
+    int* Defs = xmalloc ((F->VCount + 1) * sizeof (int));
+    for (K = 0; K < F->VCount; ++K) {
+        Uses[K] = Defs[K] = 0;
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        if (F->St[I]->R >= 0) {
+            ++Defs[F->St[I]->R];
+        }
+    }
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        int R = S->R;
+        if (S->Op != S_ASSIGN || S->A->Op != N_LOAD || !S->A->Vol || S->A->Size > 2 || Defs[R] != 1 || F->V[R].Param || F->V[R].Static) {
+            continue;
+        }
+        for (J = 0; J < F->StCount; ++J) {
+            Uses[R] += N8_StUses (F->St[J], R);
+        }
+        if (Uses[R] != 1) {
+            continue;
+        }
+        for (J = I + 1; J < F->StCount; ++J) {
+            Stmt* U = F->St[J];
+            if (N8_StUses (U, R)) {
+                if (!StVolatileLoads (U) && StUsedOnce (U, R)) {
+                    StReplace (U, R, S->A);
+                    S->Op = S_NOP;
+                    S->R = -1;
+                    S->A = 0;
+                }
+                break;
+            }
+            if (U->Op != S_NOP && (U->Op != S_ASSIGN || StVolatileLoads (U) || N8_Uses (S->A, U->R))) {
+                break;                  /* (it stays where it is among the other accesses) */
+            }
+        }
+    }
+    xfree (Uses);
+    xfree (Defs);
+    Compact ();
+}
+
 void N8_Optimize (Fn* Func)
 {
     int I, J;
@@ -2979,6 +3067,7 @@ void N8_Optimize (Fn* Func)
     N8_Loops (F);
     JoinStores ();
     LowVars ();
+    VolatileReads ();
 }
 
 /*****************************************************************************/

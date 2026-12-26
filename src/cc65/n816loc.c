@@ -117,7 +117,7 @@ static Node* Lower (int* At, Node* N, int Root)
     }
     N->A = Lower (At, N->A, 0);
     N->B = Lower (At, N->B, 0);
-    if (!Root && (N8_IsRoutine (N) || (Limit == 0 && !IsLeaf (N)))) {
+    if (!Root && (N8_IsRoutine (N) || (Limit == 0 && !IsLeaf (N)) || (Limit < 3 && N->Op == N_LOAD && N->Vol))) {
         return Before (At, N);          /* (with limit 0 every operation gets a statement of its own) */
     }
     if (Limit < 3 && (N->Size == 4 || N->A->Size == 4)) {

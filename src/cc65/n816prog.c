@@ -34,7 +34,8 @@
 ** cc65 --program-info-out writes for every C file what its functions do. All of it together, and what is to be known of the assembly
 ** files and the libraries, is given to a second run with --program-info (more than one file is possible). Lines of these files:
 **
-**   F file name flags ret sizes zp ram    a function of a C file. flags: s static, v variadic, m main, - none; ret: bytes; sizes of
+**   F file name flags ret sizes zp ram    a function of a C file. flags: s static, v variadic, m main, a inline assembly code can leave
+**                                         it (so it returns as cc65's functions do, and is called so), - none; ret: bytes; sizes of
 **                                         the arguments, e.g. 2,1u,4 (or -); zp, ram: bytes it wants for variables and for arrays
 **   C name sizes args                     it calls that function with such arguments (F, C, I: of the last F). args: one character for
 **                                         each, ? is a value that may be the address of a function
@@ -67,6 +68,7 @@
 */
 
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 
 /* common */
@@ -486,6 +488,7 @@ static void Load (void)
                         F->Static = strchr (Flags, 's') != 0;
                         F->Variadic = strchr (Flags, 'v') != 0;
                         F->Main = strchr (Flags, 'm') != 0;
+                        F->Asm |= strchr (Flags, 'a') != 0;
                     }
                     F->Ret = atoi (Word (&L));
                     F->Sizes = xstrdup (Word (&L));
@@ -747,6 +750,92 @@ static int ParamBytes (const Fn* F)
     return Sum;
 }
 
+static int IsWord (char C)
+{
+    return isalnum ((unsigned char) C) || C == '_' || C == '@';
+}
+
+static int HasLabel (const Fn* F, const char* Name, int Len)
+/* Does inline assembly code of the function define this label? */
+{
+    int I;
+    for (I = 0; I < F->OpCount; ++I) {
+        const char* T = F->Ops[I].Op == R_ASM ? F->Ops[I].P : 0;
+        while (T && *T) {
+            T += strspn (T, " \t");
+            if (strncmp (T, Name, Len) == 0 && T[Len + strspn (T + Len, " \t")] == ':') {
+                return 1;
+            }
+            T = strchr (T, '\n');
+            T += T != 0;
+        }
+    }
+    return 0;
+}
+
+static int LeavesByAsm (const Fn* F)
+/* Can its inline assembly code leave the function? Yes, if it does more than the instructions that are known to go on behind them, calls,
+** and jumps to labels of the function.
+*/
+{
+    static const char Stay[] = " adc and asl bit clc cld cli clv cmp cpx cpy dec dex dey eor inc inx iny lda ldx ldy lsr nop ora pha phb phd phk php phx "
+        "phy pla plb pld plp plx ply rol ror sbc sec sed sei sta stp stx sty stz tax tay tcd tcs tdc trb tsb tsc tsx txa txs txy tya tyx wai xba xce "
+        "rep sep mvn mvp jsr jsl ina dea ";
+    static const char Jump[] = " bcc bcs beq bne bmi bpl bvc bvs bra brl jmp jml bbr bbs blt bge ";
+    int I, L;
+    for (I = 0; F->HasAsm && I < F->OpCount; ++I) {
+        const char* T = F->Ops[I].Op == R_ASM ? F->Ops[I].P : 0;
+        const char* Next;
+        for (; T && *T; T = Next) {
+            char Name[6];
+            const char* End = T + strcspn (T, ";\n");
+            Next = strchr (T, '\n');
+            Next = Next ? Next + 1 : "";
+            T += strspn (T, " \t");
+            for (L = 0; IsWord (T[L]); ++L) {
+            }
+            if (T[L + strspn (T + L, " \t")] == ':' && T + L < End) {          /* a label (L == 0: without a name) */
+                T += L + strspn (T + L, " \t") + 1;
+                T += strspn (T, " \t");
+                for (L = 0; IsWord (T[L]); ++L) {
+                }
+            }
+            while (End > T && (End[-1] == ' ' || End[-1] == '\t' || End[-1] == '\r')) {
+                --End;
+            }
+            if (T >= End) {
+                continue;
+            }
+            if (L == 4 && (tolower (T[0]) == 'b' || strncmp (T, "rmb", 3) == 0 || strncmp (T, "smb", 3) == 0) && isdigit ((unsigned char) T[3])) {
+                L = 3;                          /* bbr0 .. smb7 */
+                if (tolower (T[0]) != 'b') {
+                    continue;
+                }
+            }
+            if (L != 3) {
+                return 1;
+            }
+            sprintf (Name, " %c%c%c ", tolower (T[0]), tolower (T[1]), tolower (T[2]));
+            if (strstr (Stay, Name)) {
+                continue;
+            }
+            if (strstr (Jump, Name) == 0) {
+                return 1;
+            }
+            T += 3;
+            while (End > T && memchr (T, ',', End - T)) {
+                T = (const char*) memchr (T, ',', End - T) + 1;
+            }
+            T += strspn (T, " \t");
+            if ((T[0] == ':' && End - T > 1 && (T[1] == '+' || T[1] == '-')) || (T < End && HasLabel (F, T, (int) (End - T)))) {
+                continue;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void N8_ProgFn (Fn* F)
 {
     const PFn* K = N8_ProgIn ? Known (F->Name) : 0;
@@ -754,7 +843,7 @@ void N8_ProgFn (Fn* F)
         const Sym8* S;
         F->Rec = K == 0 ? REC_NO : K->InMain && K->InIrq ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
         F->ZSize = 0x4000;
-        F->Fast = !F->Variadic && !F->IsMain;
+        F->Fast = !F->Variadic && !F->IsMain && !LeavesByAsm (F);
         for (S = F->Locals; S; S = S->Next) {
             if (S->Param && S->Size != 1 && S->Size != 2 && S->Size != 4) {
                 F->Fast = 0;
@@ -949,10 +1038,14 @@ static void PutAsm (const char* T)
 static int Jumps (const char* T)
 /* Assembly code that calls something, not (only) a C function by its name? */
 {
-    while (*T == ' ' || *T == '\t') {
-        ++T;
+    const char* From = T;
+    for (; *T && *T != ';'; ++T) {              /* (also behind a label and in other lines; a comment may hide lines: then it does) */
+        if ((T[0] == 'j' || T[0] == 'J') && (T == From || !IsWord (T[-1])) && IsWord (T[1]) && IsWord (T[2]) && !IsWord (T[3]) &&
+            T[3 + strspn (T + 3, " \t")] != '_' && T[3 + strspn (T + 3, " \t")] != ':') {
+            return 1;
+        }
     }
-    return (T[0] == 'j' || T[0] == 'J') && strncmp (T + 3, " _", 2) != 0 && strncmp (T + 3, "\t_", 2) != 0;
+    return *T && strchr (T, '\n') != 0;
 }
 
 static void PutGiven (const Node* N, const char* To, int Arg)
@@ -1300,8 +1393,9 @@ void N8_Finish (void)
             (void) St;
             N8_Optimize (F);
             Generate (F);
-            fprintf (Info, "F %s %s %s%s%s%s %d ", N8_FileName, F->Name, F->IsStatic ? "s" : "", F->Variadic ? "v" : "",
-                     F->IsMain ? "m" : "", F->IsStatic || F->Variadic || F->IsMain ? "" : "-", F->RetSize);
+            fprintf (Info, "F %s %s %s%s%s%s%s %d ", N8_FileName, F->Name, F->IsStatic ? "s" : "", F->Variadic ? "v" : "",
+                     F->IsMain ? "m" : "", LeavesByAsm (F) ? "a" : "",
+                     F->IsStatic || F->Variadic || F->IsMain || LeavesByAsm (F) ? "" : "-", F->RetSize);
             PutSizes (F);
             fprintf (Info, " %d %d\n", F->ZNeed, F->ANeed);
             fwrite (Text, 1, Size, Info);

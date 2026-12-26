@@ -611,6 +611,13 @@ static void OptProgInfoOut (const char* Opt attribute ((unused)), const char* Ar
 
 
 
+static int Turbo;                       /* the new code generator for the 6502 and 65C02 as well */
+
+static void OptTurbo (const char* Opt attribute ((unused)), const char* Arg attribute ((unused)))
+{
+    Turbo = 1;
+}
+
 static void OptZPFrame (const char* Opt, const char* Arg)
 /* --zp-frame size: bytes of the zero page for variables (65816 only) */
 {
@@ -1093,6 +1100,7 @@ int main (int argc, char* argv[])
         { "--target",               1,      OptTarget               },
         { "--verbose",              0,      OptVerbose              },
         { "--version",              0,      OptVersion              },
+        { "--turbo",                0,      OptTurbo                },
         { "--warnings-as-errors",   0,      OptWarningsAsErrors     },
         { "--writable-strings",     0,      OptWritableStrings      },
         { "--zp-frame",             1,      OptZPFrame              },
@@ -1296,7 +1304,14 @@ int main (int argc, char* argv[])
     DefineCpuMacros ();
 
     /* The 65816 has a code generator of its own */
-    N8 = CPU == CPU_65816;
+    N8 = CPU == CPU_65816 || Turbo;
+    if (Turbo && CPU != CPU_65816) {
+        N8_Byte = 1;
+        N8_CMOS = CPU != CPU_6502 && CPU != CPU_6502X && CPU != CPU_6502DTV;
+        if (N8_CMOS && CPU != CPU_65SC02 && CPU != CPU_65C02 && CPU != CPU_W65C02 && CPU != CPU_65CE02 && CPU != CPU_HUC6280) {
+            AbEnd ("--turbo is not available for this CPU");
+        }
+    }
 
     /* If no memory model was given, use the default */
     if (MemoryModel == MMODEL_UNKNOWN) {

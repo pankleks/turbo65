@@ -230,6 +230,7 @@
     <ClCompile Include="cc65\n816rec.c" />
     <ClCompile Include="cc65\n816sel.c" />
     <ClCompile Include="cc65\n816unr.c" />
+    <ClCompile Include="cc65\n8sel.c" />
     <ClCompile Include="cc65\opcodes.c" />
     <ClCompile Include="cc65\output.c" />
     <ClCompile Include="cc65\ppexpr.c" />

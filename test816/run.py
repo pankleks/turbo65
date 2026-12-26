@@ -2,7 +2,9 @@
 # (C) 2026, Krzysztof Heim. Same licence as cc65 (zlib), see LICENSE.
 """run.py - the tests for the 65816 (make test816)
 
-run.py [suite] [golden] [driver] [irq] [faults] [fuzz] [--jobs N] [--update]
+run.py [suite] [golden] [driver] [irq] [faults] [fuzz] [--jobs N] [--update] [--cpu 65C02|6502]
+
+--cpu: suite and fuzz with the same code generator for the 8-bit CPUs (cc65 --turbo)
 
 suite   the programs of ../test/val and ../test/ref, compiled by cl65 -t sim816
         with several options and run in sim816. What the ones of ref print is
@@ -35,6 +37,7 @@ KNOWN = {
     'bzero': '__AX__ behind a call of a function without a result',
 }
 
+TARGET, SIM, MORE = 'sim816', 'sim816', []            # --cpu 65C02, 6502: the same code generator for these (--turbo)
 OPTIONS = [('none', []), ('O', ['-O']), ('small', ['--small']), ('fast', ['--fast']), ('single', ['-O', '--no-whole-program'])]
 
 
@@ -71,13 +74,13 @@ def suite_one(kind, name, opts, work):
     c = os.path.join(src, name + '.c')
     out = os.path.join(work, name)
     if os.path.exists(os.path.join(src, name + '.cref')):       # the messages of the compiler are the test
-        r, o, e = run([tool('cc65'), '-t', 'sim816', *[x for x in opts if x.startswith('-O')], '-o', out + '.s', name + '.c'], src)
+        r, o, e = run([tool('cc65'), '-t', TARGET, *MORE, *[x for x in opts if x.startswith('-O')], '-o', out + '.s', name + '.c'], src)
         return '' if text(e) == text(open(os.path.join(src, name + '.cref'), 'rb').read()) else 'other messages'
-    r, o, e = run([tool('cl65'), '-t', 'sim816', *opts, '--obj-path', work, '-o', out, c], work)
+    r, o, e = run([tool('cl65'), '-t', TARGET, *MORE, *opts, '--obj-path', work, '-o', out, c], work)
     if r: return 'does not compile: ' + first(e)
     inp = {'yaccdbg': 'yacc', 'yacc2': 'yacc'}.get(name, name) + '.in'
     inp = os.path.join(src, inp) if os.path.exists(os.path.join(src, inp)) else None
-    r, o, e = run([tool('sim816'), '-x', '4000000000', out], src, inp)
+    r, o, e = run([tool(SIM), '-x', '4000000000', out], src, inp)
     if kind == 'val': return '' if r == 0 else 'exit code %d %s' % (r, first(e))
     ref = os.path.join(WORK, 'host', name + '.ref')
     if not os.path.exists(ref): return 'no reference: ' + open(ref + '.err').read()[:200]
@@ -347,7 +350,7 @@ def faults(a):
     return bad
 
 def run_fuzz(seed, n, some, a):
-    r, o, e = run([sys.executable, os.path.join(HERE, 'fuzz.py'), '--seed', str(seed), '--n', str(n), '--jobs', str(a.jobs), '--some', str(some)], WORK, timeout=3600)
+    r, o, e = run([sys.executable, os.path.join(HERE, 'fuzz.py'), '--seed', str(seed), '--n', str(n), '--jobs', str(a.jobs), '--some', str(some), '--mode', a.cpu + ('' if a.cpu == '65816' else '+')], WORK, timeout=3600)
     if n > 1 or r: print('fuzz: from seed %d: %s' % (seed, (o + e).decode(errors='replace').strip()), flush=True)
     return r
 
@@ -360,7 +363,12 @@ def main():
     os.environ['HOSTCC'] = HOSTCC
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('what', nargs='*'); p.add_argument('--jobs', type=int, default=os.cpu_count() or 2); p.add_argument('--update', action='store_true')
+    p.add_argument('--cpu', default='65816', choices=['65816', '65C02', '6502'])
     a = p.parse_args()
+    if a.cpu != '65816':
+        global TARGET, SIM, MORE
+        TARGET, SIM, MORE = 'sim' + a.cpu.lower(), 'sim65', ['--turbo']
+        a.what = a.what or ['suite', 'fuzz']
     names = {f.__name__: f for f in ALL}
     for n in a.what:
         if n not in names: p.error('no test %s' % n)

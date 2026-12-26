@@ -160,7 +160,10 @@ static cpu_t Processor   = CPU_UNKNOWN;
 /* Is the optimizer of the compiler on? */
 static int   Optimizing  = 0;
 
-/* 65816: C files that are linked are compiled together, see CompileProgram() */
+/* The code generator of the 65816 for the 6502 and 65C02 as well */
+static int   Turbo       = 0;
+
+/* 65816, --turbo: C files that are linked are compiled together, see CompileProgram() */
 static int   WholeProgram = 1;
 
 /* 65816: Bytes of the zero page for variables of the program, and whether the
@@ -904,7 +907,7 @@ static void ConvertO65 (const char* File)
 static int IsProgram (void)
 /* Return true if a C file is a part of a program that is compiled at once */
 {
-    return GetProgramCPU () == CPU_65816 && WholeProgram && Optimizing && DoLink && DoAssemble;
+    return (Turbo || GetProgramCPU () == CPU_65816) && WholeProgram && Optimizing && DoLink && DoAssemble;
 }
 
 
@@ -1063,7 +1066,9 @@ static void ModuleInfo (void)
     CopyArgs (&Cmd, &LD65, LD65.ArgCount, 0);
     CmdAddArg2 (&Cmd, "--program-info-out", ModInfo);
     if (!NoTargetLib) {
-        CmdAddArg2 (&Cmd, "--program-info-lib", N816_LIB);
+        if (GetProgramCPU () == CPU_65816) {
+            CmdAddArg2 (&Cmd, "--program-info-lib", N816_LIB);
+        }
         CmdAddArg2 (&Cmd, "--program-info-lib", TargetLib);
     }
     for (I = 0; I < LD65.FileCount; ++I) {
@@ -1072,7 +1077,9 @@ static void ModuleInfo (void)
         }
     }
     if (!NoTargetLib) {
-        CmdAddArg (&Cmd, N816_LIB);
+        if (GetProgramCPU () == CPU_65816) {
+            CmdAddArg (&Cmd, N816_LIB);
+        }
         CmdAddArg (&Cmd, TargetLib);
     }
     CmdAddArg (&Cmd, 0);
@@ -1963,6 +1970,16 @@ static void OptZeropageName (const char* Opt attribute ((unused)), const char* A
 
 
 
+static void OptTurbo (const char* Opt attribute ((unused)),
+                      const char* Arg attribute ((unused)))
+/* The code generator of the 65816 for the 6502 and 65C02 as well */
+{
+    Turbo = 1;
+    CmdAddArg (&CC65, "--turbo");
+}
+
+
+
 static void OptZPFrame (const char* Opt, const char* Arg)
 /* 65816: how many bytes of the zero page may be used for variables */
 {
@@ -2060,6 +2077,7 @@ int main (int argc, char* argv [])
         { "--zeropage-name",       1, OptZeropageName       },
         { "--zp-frame",            1, OptZPFrame            },
         { "--warn-align-waste",    0, OptWarnAlignWaste     },
+        { "--turbo",               0, OptTurbo              },
         { "--warnings-as-errors",  0, OptWarningsAsErrors   },
     };
 

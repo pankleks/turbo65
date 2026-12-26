@@ -91,7 +91,7 @@ int N8_IsRoutine (const Node* N)
         case N_MUL:
             return N->Size == 4 || N->B->Op != N_CONST || N8_MulDigits (N->B->V, 2, D) > (IS_SMALL (F) ? 3 : 4);
         case N_SHL: case N_SHR: case N_ASR:
-            return N->Size == 4 && N->B->Op != N_CONST;
+            return N->Size == 4 && N->B->Op != N_CONST && !N8_Byte;
         default:
             return 0;
     }
@@ -357,7 +357,7 @@ static int Overlap (int R, int OnStack, int Loc)
     for (I = 0; I < F->VCount; ++I) {
         const VReg* V = &F->V[I];
         if (V->Loc >= 0 && V->Loc < LOC_REG && V->OnStack == OnStack && BIT_GET (Inter + R * Words, I) &&
-            Loc < V->Loc + V->Size && V->Loc < Loc + F->V[R].Size) {
+            Loc < V->Loc + N8_ROOM (V) && V->Loc < Loc + N8_ROOM (&F->V[R])) {
             return 1;
         }
     }
@@ -367,9 +367,12 @@ static int Overlap (int R, int OnStack, int Loc)
 static int Find (int R, int Kind, int From, int To)
 /* Look for a free place there */
 {
-    int L;
-    for (L = From; L + F->V[R].Size <= To; L += 2) {
-        if (Kind == LOC_SCRATCH && F->V[R].Size == 4 && (L & 3) != 2) {
+    int L, Room = N8_ROOM (&F->V[R]);
+    if (N8_Byte && Kind == LOC_SCRATCH && From < 2) {
+        From = 2;                       /* (sreg is for arguments and results) */
+    }
+    for (L = From; L + Room <= To; L += N8_Byte ? 1 : 2) {
+        if (Kind == LOC_SCRATCH && Room == 4 && (L & 3) != 2) {
             continue;                   /* (not across the borders of the routines' operands) */
         }
         if (!Overlap (R, 0, Kind + L)) {
@@ -384,7 +387,7 @@ static int ByWeight (const void* A, const void* B)
 {
     const VReg* X = &F->V[*(const int*) A];
     const VReg* Y = &F->V[*(const int*) B];
-    int64_t D = (Y->Weight + Y->Guest) * 4 / Y->Size - (X->Weight + X->Guest) * 4 / X->Size;
+    int64_t D = (Y->Weight + Y->Guest) * 4 / N8_ROOM (Y) - (X->Weight + X->Guest) * 4 / N8_ROOM (X);
     return D > 0 ? 1 : D < 0 ? -1 : *(const int*) A - *(const int*) B;
 }
 
@@ -396,12 +399,48 @@ static int OnStackOnly (const VReg* V)
     return V->IsTwin == TWIN_STACK || F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
 }
 
+static void Bytes (void)
+/* 8-bit CPUs: how many bytes does the value of each variable need? */
+{
+    int I;
+    for (I = 0; I < F->VCount; ++I) {
+        VReg* V = &F->V[I];
+        const VReg* T = V->Twin ? &F->V[V->Twin - 1] : V;
+        int64_t Min = V->Min < T->Min ? V->Min : T->Min, Max = V->Max > T->Max ? V->Max : T->Max;
+        V->Signed = 0;
+        if (F->SetJmp) {
+            V->Bytes = V->Narrow ? 1 : V->Size;
+            V->Signed = V->Narrow && !V->Uns;
+        } else if ((V->LowOnly && T->LowOnly) || (Min >= 0 && Max <= 0xFF)) {
+            V->Bytes = 1;
+        } else if (Min >= -0x80 && Max <= 0x7F) {
+            V->Bytes = V->Signed = 1;
+        } else if (Min >= 0 && Max <= 0xFFFF) {
+            V->Bytes = 2;
+        } else if (Min >= -0x8000 && Max <= 0x7FFF) {
+            V->Bytes = 2;
+            V->Signed = 1;
+        } else {
+            V->Bytes = V->Size;
+        }
+    }
+    for (I = 0; I < F->VCount; ++I) {           /* (a copy is as large as what it is a copy of) */
+        if (F->V[I].Twin) {
+            F->V[F->V[I].Twin - 1].Bytes = F->V[I].Bytes;
+            F->V[F->V[I].Twin - 1].Signed = F->V[I].Signed;
+        }
+    }
+}
+
 void N8_Lower (Fn* Func, int MaxTemps)
 {
     F = Func;
     Limit = MaxTemps;
     LowerAll ();
     Analyze ();
+    if (N8_Byte) {
+        Bytes ();
+    }
     xfree (InterOf);
     InterOf = xmalloc (F->VCount * Words * 4 + 4);
     memcpy (InterOf, Inter, F->VCount * Words * 4);
@@ -412,7 +451,7 @@ int N8_Candidate (const Fn* Func, int R, int Reg)
 {
     int I;
     const VReg* V = &Func->V[R];
-    if (V->Size != 2 || V->Cross || V->Weight == 0 || V->Reg || V->IsTwin || (V->Param > Func->LastSize && Func->Slots) ||
+    if ((N8_Byte ? V->Bytes != 1 : V->Size != 2) || V->Cross || V->Weight == 0 || V->Reg || V->IsTwin || (V->Param > Func->LastSize && Func->Slots) ||
         (V->Param > 1 && V->Param <= Func->LastSize) || (V->Static && V->Entry) || R == Func->VArgBase) {
         return 0;
     }
@@ -460,6 +499,7 @@ void N8_Places (Fn* Func)
     Sym8* S;
     int StackVars = 0, AUsed = 0, ZFirst, ZTop, ATop, OwnFirst;
     int ParamStack;                     /* the parameters' distance from the function's own part of the stack */
+    int RegFirst = 0, Far = 0;
 
     F = Func;
     F->OwnSize = 0;
@@ -529,7 +569,13 @@ void N8_Places (Fn* Func)
         }
     }
 
-    /* registers */
+    /* registers. (With 8 bits only the first 256 bytes of the C stack are easy to reach: they come before the arrays there) */
+    if (N8_Byte) {
+        Far = F->StackFrame + F->ParamSize > 100;
+        F->StackFrame = 0;
+    } else {
+        RegFirst = StackVars;
+    }
     OwnFirst = F->OwnSize;
     for (I = 0; I < F->VCount; ++I) {
         F->V[I].Guest = 0;
@@ -549,7 +595,7 @@ void N8_Places (Fn* Func)
             V->Loc = LOC_REG + V->Reg - 1;
         } else if (V->Param > F->LastSize && F->Slots) {
             V->Loc = F->PLoc + N8_ParamSlot (F, V->Param - 1);
-        } else if (V->Param && !F->Slots && OnStackOnly (V) && (V->Cross || V->Weight <= 2) && !V->Narrow && V->Param - 1 >= ParamStack) {
+        } else if (V->Param && !F->Slots && OnStackOnly (V) && (V->Cross || V->Weight <= 2) && !V->Narrow && V->Param - 1 >= ParamStack && !Far) {
             V->OnStack = 1;
             V->Loc = 0x8000 + V->Param - 1 - ParamStack;
         } else if (V->Weight) {
@@ -577,14 +623,14 @@ void N8_Places (Fn* Func)
             continue;
         }
         if (OnStackOnly (V)) {
-            int L = StackVars;
+            int L = RegFirst;
             while (Overlap (R, 1, L)) {
-                L += 2;
+                L += N8_Byte ? 1 : 2;
             }
             V->OnStack = 1;
             V->Loc = L;
-            if (L + V->Size > F->StackFrame) {
-                F->StackFrame = L + V->Size;
+            if (L + N8_ROOM (V) > F->StackFrame) {
+                F->StackFrame = L + N8_ROOM (V);
             }
             continue;
         }
@@ -594,8 +640,8 @@ void N8_Places (Fn* Func)
             }
         }
         Find (R, LOC_OWN, OwnFirst, 0x4000);
-        if (LOC_OFFS (V->Loc) + V->Size > F->OwnSize) {
-            F->OwnSize = LOC_OFFS (V->Loc) + V->Size;
+        if (LOC_OFFS (V->Loc) + N8_ROOM (V) > F->OwnSize) {
+            F->OwnSize = LOC_OFFS (V->Loc) + N8_ROOM (V);
         }
     }
 
@@ -604,6 +650,17 @@ void N8_Places (Fn* Func)
         if (V->Twin && V->Stay && V->Weight) {
             V->OnStack = F->V[V->Twin - 1].OnStack;
             V->Loc = F->V[V->Twin - 1].Loc;
+        }
+    }
+
+    if (N8_Byte) {
+        for (S = F->Locals; S; S = S->Next) {
+            if (S->Taken && S->OnStack && S->Loc >= 0) {
+                S->Loc += F->StackFrame;
+            }
+        }
+        if (F->Rec != REC_NO && !F->StaticLocals) {
+            F->StackFrame += StackVars;
         }
     }
 
@@ -624,8 +681,8 @@ void N8_Places (Fn* Func)
     F->ZNeed = F->Slots && LOC_KIND (F->PLoc) == LOC_ZP ? F->PSize : 0;
     for (I = 0; I < F->VCount; ++I) {
         const VReg* V = &F->V[I];
-        if (V->Loc >= 0 && !V->OnStack && LOC_KIND (V->Loc) == LOC_ZP && LOC_OFFS (V->Loc) + V->Size - F->ZBase > F->ZNeed) {
-            F->ZNeed = LOC_OFFS (V->Loc) + V->Size - F->ZBase;
+        if (V->Loc >= 0 && !V->OnStack && LOC_KIND (V->Loc) == LOC_ZP && LOC_OFFS (V->Loc) + N8_ROOM (V) - F->ZBase > F->ZNeed) {
+            F->ZNeed = LOC_OFFS (V->Loc) + N8_ROOM (V) - F->ZBase;
         }
     }
     F->ANeed = AUsed;

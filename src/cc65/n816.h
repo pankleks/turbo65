@@ -55,8 +55,10 @@ struct SegContext;
 struct StrBuf;
 struct Collection;
 
-/* true: generate code for the 65816 */
+/* true: the code comes from here: for the 65816, or with --turbo for the 6502 and 65C02 */
 extern int N8;
+extern int N8_Byte;                     /* .. for an 8-bit CPU: n8sel.c chooses the instructions */
+extern int N8_CMOS;                     /* .. that has those of the 65C02 */
 
 /* ---- what codegen.c records ------------------------------------------------------------------------------------------------ */
 
@@ -189,7 +191,12 @@ typedef struct {
     int64_t            Guest;              /* the weight of those that live in its place */
     int             Param;              /* 1 + its offset among the parameters, 0: no parameter */
     Sym8*           Home;               /* the parameter */
+    /* 8-bit CPUs */
+    unsigned char   Bytes;              /* its place has so many, the others are 0, or the sign (Signed) */
+    unsigned char   Signed;
+    unsigned char   Temp;               /* a temporary value of a statement */
 } VReg;
+#define N8_ROOM(V)      (N8_Byte ? (V)->Bytes : (V)->Size)
 #define CROSS_CALL      1               /* a call or a routine that uses all of the scratch bytes */
 #define CROSS_REENTER   2               /* a call that may come back to this function */
 
@@ -240,6 +247,7 @@ typedef struct {
     unsigned char   LowOnly;            /* no one needs the high byte of the result in A */
     unsigned char   HighAny;            /* M is 0, and the high byte of A is not known to be 0 behind it: no one relies on it */
     unsigned char   WideArg;            /* I_JSR of a C function: its last argument has 16 bits (all of A), whatever M is */
+    unsigned char   Args;               /* I_JSR of a C function, 8-bit CPUs: bytes of the last argument, + 8: variadic */
     const char*     Sym;                /* operand Sym + V, or the number V */
     int64_t            V;
     int             L;                  /* I_LABEL, branches */
@@ -352,6 +360,7 @@ extern Block* N8_Blocks;
 extern int    N8_BlockCount;
 void  N8_Liveness (Fn* F);
 void  N8_FlowRanges (Fn* F);                            /* ranges of the registers at all places */
+void  N8_AllRanges (Fn* F);                             /* .. once more, for what is there now: those of all assignments together */
 void  N8_RangesAt (int B);                              /* F->V[].Min, Max are those at the beginning of the block */
 void  N8_RangesAfter (const Stmt* S);                   /* .. behind the statement */
 #define BIT_GET(b, n)   ((b)[(n) / 32] >> ((n) % 32) & 1u)
@@ -375,6 +384,9 @@ int   N8_MulDigits (uint64_t C, int Size, signed char* D);
 
 /* n816sel.c */
 int   N8_Select (Fn* F, int ByteIndex);                 /* 0: too few places for temporary values */
+
+/* n8sel.c */
+int   N8_Select8 (Fn* F);                               /* the same for the 8-bit CPUs */
 
 /* n816lir.c */
 int   N8_Finalize (Fn* F, int Quick);                   /* returns its size. Quick: only to compare several ways */

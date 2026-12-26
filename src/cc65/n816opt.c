@@ -86,7 +86,7 @@ int N8_SameTree (const Node* A, const Node* B)
     }
     switch (A->Op) {
         case N_CONST:   return A->V == B->V;
-        case N_ADDR:    return A->V == B->V && A->S == B->S;
+        case N_ADDR:    return A->V == B->V && A->S == B->S && A->R == B->R;
         case N_VREG:    return A->R == B->R && A->V == B->V;
         case N_EXT:     return A->Uns == B->Uns && N8_SameTree (A->A, B->A);
         default:        return N8_SameTree (A->A, B->A) && N8_SameTree (A->B, B->B);
@@ -1800,6 +1800,20 @@ void N8_FlowRanges (Fn* Func)
         F->V[I].Max = X[I].Max;
     }
     xfree (X);
+}
+
+void N8_AllRanges (Fn* Func)
+{
+    int I;
+    F = Func;
+    if (F->SetJmp) {                    /* (any value of a variable may be there behind setjmp) */
+        for (I = 0; I < F->VCount; ++I) {
+            Full (F->V[I].Size, &F->V[I].Min, &F->V[I].Max);
+        }
+        return;
+    }
+    MakeBlocks ();
+    N8_FlowRanges (F);
 }
 
 static void KeepRanges (Range** Old)

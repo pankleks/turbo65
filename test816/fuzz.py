@@ -2,7 +2,7 @@
 # (C) 2026, Krzysztof Heim. Same licence as cc65 (zlib), see LICENSE.
 """fuzz.py - random C programs: does cc65's code compute what gcc's does?
 
-fuzz.py [--n 1000] [--seed 1] [--jobs N] [--reduce SEED] [--mode 65816|65C02|both] [--some N]
+fuzz.py [--n 1000] [--seed 1] [--jobs N] [--reduce SEED] [--mode 65816|65C02|both|65C02+|6502+|turbo] [--some N]
 
 Every program is printed twice from one tree: for cc65 as plain C, for the
 compiler of this computer with a cast to the type of the C standard for an int
@@ -889,7 +889,7 @@ def config(cc):
 def run_cc(parts, d, cc, cpu, opts, tag, gen):
     files = ['c%d.c' % i for i in range(len(parts))]
     for f, p in zip(files, parts): open(os.path.join(d, f), 'w').write(p)
-    target, sim = ('sim816', 'sim816') if cpu == '65816' else ('sim65c02', 'sim65')
+    target, sim = {'65816': ('sim816', 'sim816'), '6502': ('sim6502', 'sim65')}.get(cpu, ('sim65c02', 'sim65'))
     more = []; look = []
     if cpu == '65816' and gen.new:
         open(os.path.join(d, 'new.cfg'), 'w').write(config(cc)); more = ['-C', 'new.cfg']
@@ -912,12 +912,15 @@ def run_cc(parts, d, cc, cpu, opts, tag, gen):
 def is_long(r, o): return r == 124 or r == 99 or b'too many cycles' in o
 
 V816 = [['-O'], [], ['--fast'], ['--small'], ['-O', '--no-whole-program'], ['-O', '--zp-frame', '6'], ['--fast', '--zp-frame', '200']]
+T8 = [['--turbo', *o] for o in V816]                    # the same code generator for the 8-bit CPUs
 V8 = [['-O', '-Oirs'], ['-O'], [], ['-Oirs']]
 
 def variants(mode):
     v = []
     if mode in ('65816', 'both'): v += [('65816', o) for o in V816]
     if mode in ('65C02', 'both'): v += [('65C02', o) for o in V8]
+    if mode in ('turbo', '65C02+'): v += [('65C02', o) for o in T8]
+    if mode in ('turbo', '6502+'): v += [('6502', o) for o in T8]
     return v
 
 def test(gen, d, vs, strict=False):
@@ -929,10 +932,10 @@ def test(gen, d, vs, strict=False):
     for i, (cpu, o) in enumerate(vs):
         out = run_cc(parts, d, ROOT, cpu, o, 't%d' % i, gen)
         # cc65 without its optimizer may write a branch that is too long; ca65 tells it
-        if o == [] and b'Range error' in out: continue
+        if o in ([], ['--turbo']) and b'Range error' in out: continue
         if out != want: bad.append(((cpu, o), out))
         # what is there of a very long program is right, but it does not end: only the slowest code may be so slow
-        if out != want and o == [] and b'too many cycles' in out and want.startswith(out[:out.index(b'sim')]): bad.pop(); slow = True
+        if out != want and o in ([], ['--turbo']) and b'too many cycles' in out and want.startswith(out[:out.index(b'sim')]): bad.pop(); slow = True
     if slow and bad and all(b'too many cycles' in b[1] and want.startswith(b[1][:b[1].index(b'sim')]) for b in bad): return None, 'run 99'
     if bad and REF:
         out = run_cc(parts, d, REF, '65C02', ['-O'], 'r', gen)

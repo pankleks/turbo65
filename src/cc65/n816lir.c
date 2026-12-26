@@ -231,7 +231,7 @@ static int Jumps (void)
 static int Same (const Ins* A, const Ins* B)
 {
     return A->Op == B->Op && A->Mode == B->Mode && A->M == B->M && A->X == B->X && A->MOut == B->MOut && A->XOut == B->XOut &&
-           A->V == B->V && A->L == B->L && A->Vol == B->Vol &&
+           A->V == B->V && A->L == B->L && A->Vol == B->Vol && A->Args == B->Args &&
            (A->Sym == B->Sym || (A->Sym && B->Sym && strcmp (A->Sym, B->Sym) == 0));
 }
 
@@ -243,7 +243,9 @@ static int Length (const Ins* I, int M16)
         case I_ZX:      return 2 + M16;
         case I_ASM:     return 3;
         case I_ADDR:    return 2;
-        case I_JSR: case I_JMP: case I_JMPX: case I_MVN: return 3;
+        case I_JMPX:    return N8_Byte && !N8_CMOS ? 9 : 3;
+        case I_BRA:     return N8_Byte && !N8_CMOS ? 3 : 2;
+        case I_JSR: case I_JMP: case I_MVN: return 3;
         case I_REP: case I_SEP: return 2;
         default:        break;
     }
@@ -260,6 +262,8 @@ static int Length (const Ins* I, int M16)
             return I->M == 1 ? 2 : I->M == 2 ? 3 : 2 + M16;
         case AM_IND: case AM_INDY:
             return 2;
+        case AM_Y:
+            return I->Zp && (!N8_Byte || I->Op == I_LDX) ? 2 : 3;
         default:
             return I->Zp ? 2 : 3;
     }
@@ -411,7 +415,7 @@ static void Areas (void)
             if (V->Loc < 0 || V->OnStack || LOC_KIND (V->Loc) != Kind[K]) {
                 continue;
             }
-            for (J = LOC_OFFS (V->Loc) - Base; J < LOC_OFFS (V->Loc) - Base + V->Size; ++J) {
+            for (J = LOC_OFFS (V->Loc) - Base; J < LOC_OFFS (V->Loc) - Base + N8_ROOM (V); ++J) {
                 if (J >= 0 && J < Size && J < 1024 && Next + J < L_BITS) {
                     Area[K].Known[J] = 1;
                     Top = J + 1 > Top ? J + 1 : Top;
@@ -483,6 +487,70 @@ static void AllScratch (Bits* L, int Set)
     }
 }
 
+/* what a routine of the library reads (8-bit CPUs). It leaves all variables of the program as they are, but those in ptr3 to tmp4 */
+#define R_A     1
+#define R_X     2
+#define R_Y     4
+#define R_SREG  8
+#define R_P34   16                      /* ptr3, ptr4 */
+#define R_P12   32                      /* ptr1, ptr2 */
+
+static int RoutineReads (const char* Name)
+/* -1: it is a function of the program */
+{
+    static const struct { const char* Name; int Reads; } R[] = {
+        { "pusha", R_A }, { "pusha0", R_A }, { "pushax", R_A | R_X }, { "pusheax", R_A | R_X | R_SREG }, { "incsp1", 0 }, { "incsp2", 0 },
+        { "decsp1", 0 }, { "decsp2", 0 }, { "addysp", R_Y }, { "subysp", R_Y }, { "enter", R_Y }, { "leave", 0 }, { "leavey", R_Y }
+    };
+    unsigned I;
+    if (Name[0] == '_') {
+        return -1;
+    }
+    if (strncmp (Name, "n8b", 3) == 0) {
+        return Name[3] == 'l' ? R_P34 | R_P12 : R_P34;
+    }
+    for (I = 0; I < sizeof (R) / sizeof (R[0]); ++I) {
+        if (strcmp (Name, R[I].Name) == 0) {
+            return R[I].Reads;
+        }
+    }
+    return -1;
+}
+
+static void AtReturn (Bits* L)
+/* The result is alive */
+{
+    memset (L, 0, sizeof (Bits));
+    if (F->RetSize) { ON (L, L_AL); }
+    if (F->RetSize > 1 || (F->RetSize == 1 && !F->Fast)) { ON (L, L_X); }       /* (a char comes as an int) */
+    if (F->RetSize == 4) { ON (L, L_SCR); ON (L, L_SCR + 1); }
+}
+
+static void TransferCall (const Ins* P, Bits* L)
+/* 8-bit CPUs: JSR and JMP */
+{
+    int I, Reads = RoutineReads (P->Sym);
+    if (Reads < 0) {
+        int Last = P->Args & 7;
+        if (P->Op == I_JMP) {
+            memset (L, 0, sizeof (Bits));
+        }
+        AllScratch (L, 0);
+        L->B[0] &= ~255u;
+        Reads = (Last ? R_A : 0) | (Last > 1 ? R_X : 0) | (Last > 2 ? R_SREG : 0) | (P->Args & 8 ? R_Y : 0);
+    } else if (P->Op == I_JMP) {
+        AtReturn (L);
+    }
+    if (Reads & R_A) { ON (L, L_AL); }
+    if (Reads & R_X) { ON (L, L_X); }
+    if (Reads & R_Y) { ON (L, L_Y); }
+    for (I = 0; I < 4; ++I) {
+        if (Reads & R_SREG && I < 2) { ON (L, L_SCR + I); }
+        if (Reads & R_P12) { ON (L, L_SCR + 6 + I); }
+        if (Reads & R_P34) { ON (L, L_SCR + 10 + I); }
+    }
+}
+
 static int Transfer (const Ins* P, Bits* L)
 /* From what is alive behind the instruction to what is alive before it. Returns 1 if the instruction does nothing that is needed */
 {
@@ -520,6 +588,10 @@ static int Transfer (const Ins* P, Bits* L)
         case I_RTS:
         case I_JMP:
         case I_JSR:
+            if (N8_Byte) {
+                if (P->Op == I_RTS) { AtReturn (L); } else { TransferCall (P, L); }
+                return 0;
+            }
             if (P->Op == I_RTS || (P->Op == I_JMP && P->Sym[0] == 'n')) {
                 memset (L, 0, sizeof (Bits));
                 if (!F->Fast && F->RetSize == 4) {
@@ -890,6 +962,9 @@ static void Learn (const Ins* P, Known* K)
         K->X = K->X >= 0 ? K->X & 0xFF : -1;
         K->Y = K->Y >= 0 ? K->Y & 0xFF : -1;
     }
+    if (N8_Byte) {                      /* there are no high bytes */
+        K->AH0 = 1;
+    }
 }
 
 static void Equal (Known* K)
@@ -1031,6 +1106,7 @@ static int FactsOf (int Loads)
     memset (At, 0, (Count + 1) * sizeof (Known));
     At[0].Seen = 1;
     At[0].A = At[0].X = At[0].Y = -1;
+    At[0].AH0 = N8_Byte;
     for (Round = 0; Round < 2; ++Round) {                               /* find out, then use it */
         do {
             Known K;
@@ -1046,6 +1122,7 @@ static int FactsOf (int Loads)
                         K = At[0];
                         memset (&K.AH0, 0, 4);
                         K.A = K.X = K.Y = -1;
+                        K.AH0 = N8_Byte;
                     }
                     if (Round == 0 && K.Seen) {
                         Change |= Meet (&At[I], &K);
@@ -1059,6 +1136,7 @@ static int FactsOf (int Loads)
                         memset (&T, 0, sizeof (T));
                         T.Seen = 1;
                         T.A = T.X = T.Y = -1;
+                        T.AH0 = N8_Byte;
                         Change |= Meet (&At[LabelPos[P->L & 0xFFFF]], &T);
                     }
                     continue;
@@ -1107,7 +1185,7 @@ static int FactsOf (int Loads)
                         continue;
                     }
                 }
-                if (Round == 1 && P->Mode == AM_INDY && K.Y == 0) {
+                if (Round == 1 && P->Mode == AM_INDY && K.Y == 0 && (!N8_Byte || N8_CMOS)) {
                     P->Mode = AM_IND;
                     Any = 1;
                 }
@@ -1231,6 +1309,9 @@ static int Reuse (void)
             }
             if (From >= 0 && Q->Mode == AM_MEM && !Q->Vol && ByteCount (Q) >= Bytes && SamePlace (P, Q, 0)) {
                 Ins New;
+                if (N8_Byte && From != To && From > 0 && To > 0) {
+                    break;                              /* (there is no TXY) */
+                }
                 if (From == To && To > 0 && P->X == 1 && Q->X != 1) {
                     break;                              /* (a load with 8 bits makes the high byte 0, and what comes next may need that) */
                 }
@@ -1601,7 +1682,7 @@ static int FarBranches (void)
         Size = P;
         for (I = 0; I < F->ICount; ++I) {
             Ins* K = &F->I[I];
-            if (IsBranch (K) && !K->Far) {
+            if (IsBranch (K) && !K->Far && !(N8_Byte && !N8_CMOS && K->Op == I_BRA)) {
                 int D = Pos[LabelPos[K->L & 0xFFFF]] - (Pos[I] + 2);
                 if (D < -124 || D > 123) {
                     K->Far = 1;
@@ -1666,10 +1747,14 @@ int N8_Finalize (Fn* Func, int Quick)
         Jumps ();
         Dead ();
     }
-    for (N = 0; N < 10 && Relax (); ++N) {
+    for (N = 0; N < 10 && !N8_Byte && Relax (); ++N) {
         Dead ();
     }
     Carry ();
+    if (N8_Byte) {
+        F->EntryM = F->EntryX = 1;
+        return FarBranches ();
+    }
     Modes ();
     Facts ();
     Tests ();
@@ -1818,11 +1903,15 @@ void N8_Print (const Fn* Fu, FILE* Out)
         "bvs", "rep", "sep"
     };
     int I, M = Fu->EntryM, X = Fu->EntryX;
-    fprintf (Out, "\t.a%d\n\t.i%d\n", 8 * M, 8 * X);
+    if (N8_Byte) {
+        M = X = 0;
+    } else {
+        fprintf (Out, "\t.a%d\n\t.i%d\n", 8 * M, 8 * X);
+    }
     for (I = 0; I < Fu->ICount; ++I) {
         const Ins* P = &Fu->I[I];
         char Opnd[600];
-        if (P->Op != I_REP && P->Op != I_SEP) {
+        if (P->Op != I_REP && P->Op != I_SEP && !N8_Byte) {
             if (P->M != M) {
                 M = P->M;
                 fprintf (Out, M == 2 ? "\t.a16\n" : "\t.a8\n");
@@ -1841,7 +1930,7 @@ void N8_Print (const Fn* Fu, FILE* Out)
             continue;
         }
         if (P->Op == I_ADDR) {
-            fprintf (Out, "\t.addr\t%s\n", LocalLabelName (P->L));
+            fprintf (Out, N8_Byte && !N8_CMOS ? "\t.addr\t%s-1\n" : "\t.addr\t%s\n", LocalLabelName (P->L));
             continue;
         }
         if (P->Op == I_ZX) {
@@ -1860,12 +1949,17 @@ void N8_Print (const Fn* Fu, FILE* Out)
             if (P->V & 0x10) { fprintf (Out, X == 2 ? "\t.i16\n" : "\t.i8\n"); }
             continue;
         }
+        if (P->Op == I_JMPX && N8_Byte && !N8_CMOS) {            /* (the table holds the addresses less one) */
+            const char* T = LocalLabelName (P->L);
+            fprintf (Out, "\tlda\t%s+1,x\n\tpha\n\tlda\t%s,x\n\tpha\n\trts\n", T, T);
+            continue;
+        }
         if (P->Op == I_JMPX) {
             fprintf (Out, "\tjmp\t(%s,x)\n", LocalLabelName (P->L));
             continue;
         }
         if (IsBranch (P)) {
-            if (P->Far && P->Op == I_BRA) {
+            if (P->Op == I_BRA && (P->Far || (N8_Byte && !N8_CMOS))) {
                 fprintf (Out, "\tjmp\t%s\n", LocalLabelName (P->L));
             } else if (P->Far) {
                 fprintf (Out, "\t%s\t*+5\n", Names[InverseBranch (P->Op)]);
@@ -1902,7 +1996,9 @@ void N8_Print (const Fn* Fu, FILE* Out)
             default:      fprintf (Out, "\t%s\t(%s),y\n", Names[P->Op], Opnd); break;
         }
     }
-    fprintf (Out, "\t.a8\n\t.i8\n");
+    if (!N8_Byte) {
+        fprintf (Out, "\t.a8\n\t.i8\n");
+    }
 }
 
 void N8_Votes (const Fn* Fu, FILE* Out)

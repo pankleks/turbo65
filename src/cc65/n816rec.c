@@ -57,6 +57,8 @@
 #include "symtab.h"
 
 int N8 = 0;
+int N8_Byte = 0;
+int N8_CMOS = 0;
 unsigned N8_RetFlags;
 int      N8_RetVoid;
 unsigned N8_LastFlags;

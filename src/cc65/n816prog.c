@@ -350,6 +350,9 @@ static int HasSlots (const PFn* F)
 static int SizeFor (const PFn* F, int What)
 /* EM, EX, RM, RX */
 {
+    if (N8_Byte) {
+        return 1;
+    }
     if (Asking) {
         return 0;                       /* the votes are being collected */
     }
@@ -659,7 +662,7 @@ static PFn* Known (const char* Name)
 int N8_ProgCall (const char* Name, Callee* C)
 {
     const PFn* F = N8_ProgIn && Name[0] == '_' ? Known (Name + 1) : 0;
-    if (N8_ProgIn && Name[0] == '_' && Defined (Name + 1, "_16") >= 0) {
+    if (N8_ProgIn && !N8_Byte && Name[0] == '_' && Defined (Name + 1, "_16") >= 0) {
         char* Sym = xmalloc (strlen (Name) + 4);
         sprintf (Sym, "%s_16", Name);
         C->Sym = Sym;
@@ -1147,11 +1150,11 @@ static int Try (Fn* F, Result* Best, int Quick)
     int V, Done = 0;
     int Regs = F->VCount;
     unsigned Label = F->Seg->NextLabel;
-    for (V = 0; V < 2; ++V) {
+    for (V = 0; V < (N8_Byte ? 1 : 2); ++V) {
         int64_t Cost;
         F->VCount = Regs;
         F->Seg->NextLabel = Label;
-        if (!N8_Select (F, V)) {
+        if (!(N8_Byte ? N8_Select8 (F) : N8_Select (F, V))) {
             break;
         }
         Done = 1;
@@ -1313,6 +1316,9 @@ static void Generate (Fn* F)
     Result Best;
     memset (&Best, 0, sizeof (Best));
     for (Limit = 3;; --Limit) {
+        if (N8_Byte && Limit == 3) {
+            N8_AllRanges (F);
+        }
         N8_Lower (F, Limit);
         N8_Places (F);
         if (N8_DumpTrees) {
@@ -1322,7 +1328,7 @@ static void Generate (Fn* F)
             break;
         }
         if (Limit == 0) {
-            Error ("'%s': expression too complex for the 65816 code generator", F->Name);
+            Error ("'%s': expression too complex for the code generator", F->Name);
             break;
         }
     }
@@ -1400,7 +1406,7 @@ void N8_Finish (void)
             fprintf (Info, " %d %d\n", F->ZNeed, F->ANeed);
             fwrite (Text, 1, Size, Info);
             xfree (Text);
-            if (Asking) {
+            if (Asking && !N8_Byte) {
                 N8_Votes (F, Info);
             }
             continue;
@@ -1432,7 +1438,7 @@ static const char* Marker (const char* File)
             Buf[I] = '_';
         }
     }
-    sprintf (Buf + I, "_%08" PRIX32, Mix (Mix (InfoHash, File), GetVersionAsString ()) + N8_ZPSize);
+    sprintf (Buf + I, "_%08" PRIX32, Mix (Mix (InfoHash, File), GetVersionAsString ()) + N8_ZPSize + 1000 * N8_Byte);
     return Buf;
 }
 
@@ -1449,7 +1455,9 @@ void N8_ProgFrames (void)
     if (!N8) {
         return;
     }
-    AddTextLine ("\t.forceimport\t__N8NATIVE__");         /* (something must switch to the native mode) */
+    if (!N8_Byte) {
+        AddTextLine ("\t.forceimport\t__N8NATIVE__");     /* (something must switch to the native mode) */
+    }
     if (N8_ProgIn == 0) {
         return;
     }

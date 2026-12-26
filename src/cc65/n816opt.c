@@ -2706,6 +2706,100 @@ static void Clean (void)
     }
 }
 
+static const Node* BaseOf (const Node* A, long* Off, const Sym8** S)
+/* An address as something and a number: what it is without the number and the object in it */
+{
+    *Off = 0;
+    *S = 0;
+    if (A->Op == N_ADD && (A->B->Op == N_CONST || A->B->Op == N_ADDR)) {
+        *Off = (short) A->B->V;
+        *S = A->B->S;
+        return A->A;
+    }
+    if (A->Op == N_ADDR) {
+        *Off = (short) A->V;
+        *S = A->S;
+        return 0;
+    }
+    return A;
+}
+
+static int Fixed (const Node* N)
+/* Is the value the same after a store through a pointer or into an array? */
+{
+    if (N == 0) {
+        return 1;
+    }
+    if (N->Op == N_LOAD) {
+        return !N->Vol && N->A->Op == N_ADDR && N->A->S->Alone;
+    }
+    return Fixed (N->A) && Fixed (N->B);
+}
+
+static void JoinStores (void)
+/* Two numbers for bytes side by side are one of 16 bits. Between the two may be stores to other places at the same base, of values that no
+** store changes
+*/
+{
+    int I, J;
+    for (I = 0; I < F->StCount; ++I) {
+        Stmt* S = F->St[I];
+        long Off, Off2;
+        const Sym8* Sym;
+        const Sym8* Sym2;
+        const Node* Base;
+        if (S->Op != S_STORE || S->Size != 1 || S->Vol || S->A->Op == N_CONST || !Fixed (S->A) || !Fixed (S->B)) {
+            continue;
+        }
+        Base = BaseOf (S->A, &Off, &Sym);
+        if (Sym && Sym->Alone) {
+            continue;
+        }
+        for (J = I + 1; J < F->StCount; ++J) {
+            Stmt* T = F->St[J];
+            const Node* Base2;
+            const Node* Low;
+            const Node* High;
+            Node* New = 0;
+            if (T->Op != S_STORE || T->Vol || !Fixed (T->A) || !Fixed (T->B)) {
+                break;
+            }
+            Base2 = BaseOf (T->A, &Off2, &Sym2);
+            if (Sym != Sym2 || (Base == 0) != (Base2 == 0) || (Base && !N8_SameTree (Base, Base2))) {
+                break;
+            }
+            if (T->Size == 1 && (Off2 == Off + 1 || Off2 == Off - 1)) {
+                Low = Off2 > Off ? S->B : T->B;
+                High = Off2 > Off ? T->B : S->B;
+                if (High->Op == N_CONST) {
+                    if (Low->Op == N_CONST) {
+                        New = N8_Const ((Low->V & 0xFF) | (High->V & 0xFF) << 8, 2);
+                    } else if ((High->V & 0xFF) == 0 && Low->Op == N_LO && Low->A->Op == N_VREG && Low->A->Size == 2) {
+                        long Min, Max;
+                        N8_Range (Low->A, &Min, &Max);
+                        if (Min >= 0 && Max <= 255) {
+                            New = Low->A;
+                        }
+                    }
+                }
+            }
+            if (New) {
+                if (Off2 < Off) {
+                    S->A = T->A;
+                }
+                S->B = New;
+                S->Size = 2;
+                T->Op = S_NOP;
+                T->A = T->B = 0;
+                break;
+            }
+            if (Off2 + T->Size > Off - 1 && Off2 < Off + 2) {           /* (too near to change the order) */
+                break;
+            }
+        }
+    }
+}
+
 static int Demand (const Node* N, int Low)
 /* The variables in the tree of which more than the low byte is read; Low: of the tree's value only the low byte is. 1: one more was found */
 {
@@ -2847,6 +2941,7 @@ void N8_Optimize (Fn* Func)
     SimplifyWithRanges ();
     CleanJumps ();
     N8_Loops (F);
+    JoinStores ();
     LowVars ();
 }
 

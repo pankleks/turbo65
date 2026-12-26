@@ -338,14 +338,15 @@ static void LibResolve (void)
     unsigned Additions;
 
     /* Walk repeatedly over all open libraries until there's nothing more
-    ** to add.
+    ** to add. In a group, start with the first library again after each
+    ** module from another one: The first library that has a symbol wins.
     */
     do {
 
         Additions = 0;
 
         /* Walk over all libraries */
-        for (I = 0; I < CollCount (&OpenLibs); ++I) {
+        for (I = 0; I < CollCount (&OpenLibs) && Additions == 0; ++I) {
 
             /* Get the next library */
             Library* L = CollAt (&OpenLibs, I);
@@ -354,7 +355,7 @@ static void LibResolve (void)
             ** module if there are unresolved externals in existing modules
             ** that may be resolved by adding the module.
             */
-            for (J = 0; J < CollCount (&L->Modules); ++J) {
+            for (J = 0; J < CollCount (&L->Modules) && (I == 0 || Additions == 0); ++J) {
 
                 /* Get the next module */
                 ObjData* O = CollAtUnchecked (&L->Modules, J);
@@ -441,9 +442,8 @@ static void LibResolve (void)
             L->Id = CollCount (&LibraryList);
             CollAppend (&LibraryList, L);
         } else {
-            /* Delete the library */
+            /* Delete the library (it leaves the list with the others below) */
             FreeLibrary (L);
-            CollDelete (&OpenLibs, I);
         }
     }
 

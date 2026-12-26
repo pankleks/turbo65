@@ -1,5 +1,6 @@
 ; n8div.s - cc65 runtime, 65816: A = A / X or A % X with signs
 ; Native mode, A, X, Y with 16 bits before and after, if nothing else is said. Called by the compiler's code (cc65 --cpu 65816).
+; Changes only A, X, Y, ptr3, ptr4 and tmp1, tmp2.
 
         .p816
         .smart  off
@@ -7,37 +8,33 @@
         .i16
         .export         n8div, n8mod
         .import         n8divide
-        .importzp       ptr3, ptr4, tmp1
+        .importzp       ptr3, tmp1
 .code
-n8div:  jsr     n8mod
-        lda     ptr3
-        rts
-
-; with signs: the quotient in ptr3, the remainder in A
-n8mod:  sta     tmp1                    ; the sign of the remainder
-        stx     ptr4
-        eor     ptr4
+n8div:  sta     tmp1
+        txa
+        eor     tmp1
         pha                             ; the sign of the quotient
-        lda     ptr4
+        jsr     abs
+        lda     ptr3
+        bra     sign
+
+n8mod:  sta     tmp1
+        pha                             ; the sign of the remainder
+        jsr     abs
+sign:   plx
         bpl     @1
         eor     #$FFFF
         inc     a
-@1:     tax
-        lda     tmp1
+@1:     rts
+
+; both numbers without their signs
+abs:    txa
+        bpl     @1
+        eor     #$FFFF
+        inc     a
+        tax
+@1:     lda     tmp1
         bpl     @2
         eor     #$FFFF
         inc     a
-@2:     jsr     n8divide
-        ldy     tmp1
-        bpl     @3
-        eor     #$FFFF
-        inc     a
-@3:     plx
-        bpl     @4
-        pha
-        tdc
-        sec
-        sbc     ptr3
-        sta     ptr3
-        pla
-@4:     rts
+@2:     jmp     n8divide

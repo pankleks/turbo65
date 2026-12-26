@@ -136,6 +136,7 @@ struct Node {
     unsigned char   Op, Size;           /* Size of the value: 1, 2, 4 bytes */
     unsigned char   Uns;                /* EXT: with zeros; MUL: an index times the size of an element; LOAD: of a C pointer */
     unsigned char   Vol;                /* LOAD: a volatile object */
+    unsigned char   Short;              /* MUL: two numbers below 256; UDIV, UMOD: one below 256 is the divisor, and the quotient is too */
     Node*           A;
     Node*           B;
     int64_t            V;                  /* CONST: value; ADDR: offset */
@@ -376,6 +377,9 @@ void  N8_RangesAfter (const Stmt* S);                   /* .. behind the stateme
 /* n816unr.c */
 int   N8_Unroll (Fn* F);
 
+/* n816div.c */
+void  N8_Divisions (Fn* F);
+
 /* n816loop.c */
 void  N8_Lives (Fn* F);
 void  N8_Loops (Fn* F);
@@ -385,8 +389,10 @@ void  N8_Lower (Fn* F, int MaxTemps);                  /* MaxTemps: 3, or less i
 void  N8_Places (Fn* F);
 int   N8_Candidate (const Fn* F, int R, int Reg);       /* may the variable live in the register, with those that do already? */
 int   N8_DivShift (const Node* N);
-int   N8_IsRoutine (const Node* N);
+int   N8_ModBits (const Fn* F, const Node* N);
+int   N8_IsRoutine (const Fn* F, const Node* N);
 int   N8_MulDigits (uint64_t C, int Size, signed char* D);
+int   N8_MulSize (uint64_t C);
 
 /* n816sel.c */
 int   N8_Select (Fn* F, int ByteIndex);                 /* 0: too few places for temporary values */

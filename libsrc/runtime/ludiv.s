@@ -6,7 +6,7 @@
 ;
 
         .export         tosudiv0ax, tosudiveax, getlop, udiv32
-        .import         addysp1
+        .import         addysp1, udiv32by8
         .importzp       c_sp, sreg, tmp3, tmp4, ptr1, ptr2, ptr3, ptr4
 
 tosudiv0ax:
@@ -59,12 +59,58 @@ getlop: sta     ptr3            ; Put right operand in place
 ; This is also the entry point for the signed division
 
 udiv32: lda     #0
+        sta     ptr2
         sta     ptr2+1
         sta     tmp3
         sta     tmp4
-;       sta     ptr1+1
-        ldy     #32
-L0:     asl     ptr1
+        lda     ptr4+1
+        ora     ptr4
+        ora     ptr3+1
+        bne     long
+        jsr     udiv32by8       ; The divisor has only 8 bits
+        sta     ptr2
+        rts
+
+; Whole bytes go to the remainder, as long as it stays below the divisor
+
+long:   lda     #32
+L0:     tay                     ; Bits left
+
+        lda     sreg+1
+        cmp     ptr3
+        lda     ptr2
+        sbc     ptr3+1
+        lda     ptr2+1
+        sbc     ptr4
+        lda     tmp3
+        sbc     ptr4+1
+        bcs     bits
+
+        lda     tmp3
+        sta     tmp4
+        lda     ptr2+1
+        sta     tmp3
+        lda     ptr2
+        sta     ptr2+1
+        lda     sreg+1
+        sta     ptr2
+        lda     sreg
+        sta     sreg+1
+        lda     ptr1+1
+        sta     sreg
+        lda     ptr1
+        sta     ptr1+1
+        lda     #0
+        sta     ptr1
+        tya
+        sbc     #7              ; Minus 8, since the carry is clear
+        bne     L0
+        rts                     ; lhs was smaller than rhs
+
+; Then bit after bit
+
+bits:   lda     ptr2
+L1:     asl     ptr1
         rol     ptr1+1
         rol     sreg
         rol     sreg+1
@@ -84,7 +130,7 @@ L0:     asl     ptr1
         sbc     ptr4
         lda     tmp4
         sbc     ptr4+1
-        bcc     L1
+        bcc     L3
 
 ; Overflow, do the subtraction again, this time store the result
 
@@ -100,10 +146,8 @@ L0:     asl     ptr1
         sta     tmp3            ; byte 2
         inc     ptr1            ; Set result bit
 
-L1:     txa
+L3:     txa
         dey
-        bne     L0
+        bne     L1
         sta     ptr2
         rts
-
-

@@ -6,25 +6,20 @@
         .a16
         .i16
         .export         n8ludiv, n8lumod, n8ldiv, n8lmod
-        .importzp       ptr1, ptr2, ptr3, ptr4, sreg, regsave, tmp1
+        .import         n8ldivide
+        .importzp       ptr1, ptr2, ptr3, ptr4, regsave
 .code
 n8ldiv: lda     ptr2
         eor     ptr4
         pha
         jsr     abs
-        jsr     divide
-        lda     ptr1
-        ldx     ptr2
-        ply
-        bmi     neg
-        rts
+        jsr     n8ludiv
+        bra     sign
 n8lmod: lda     ptr2
         pha
         jsr     abs
-        jsr     divide
-        lda     sreg
-        ldx     regsave
-        ply
+        jsr     n8lumod
+sign:   ply
         bmi     neg
         rts
 neg:    eor     #$FFFF                  ; A, X = - A, X
@@ -52,74 +47,11 @@ abs:    lda     ptr4
         sta     ptr1
         stx     ptr2
 @2:     rts
-n8ludiv:jsr     divide
+n8ludiv:jsr     n8ldivide
         lda     ptr1
         ldx     ptr2
         rts
-n8lumod:jsr     divide
-        lda     sreg
-        ldx     regsave
-        rts
-
-; ptr1, ptr2 = the quotient; sreg, regsave = the remainder
-divide: lda     ptr4
-        bne     large
-
-; by a number of 16 bits: the high word first, its remainder goes on with the low word. The remainder is in A
-        stz     regsave
-        lda     ptr2
-        cmp     ptr3
-        bcc     @low                    ; the high word of the quotient is 0
-        tdc
-        ldy     #16
-@1:     asl     ptr2
-        rol     a
-        bcs     @2
-        cmp     ptr3
-        bcc     @3
-@2:     sbc     ptr3
-        inc     ptr2
-@3:     dey
-        bne     @1
-        bra     @go
-@low:   stz     ptr2
-@go:    ldy     #16
-@4:     asl     ptr1
-        rol     a
-        bcs     @5
-        cmp     ptr3
-        bcc     @6
-@5:     sbc     ptr3
-        inc     ptr1
-@6:     dey
-        bne     @4
-        sta     sreg
-        rts
-
-; by a larger one: the quotient has 16 bits, and the high word is a remainder already. Its low word is in A
-large:  stz     regsave
-        lda     ptr2
-        stz     ptr2
-        ldy     #16
-@1:     asl     ptr1
-        rol     a
-        rol     regsave
-        tax
-        bcs     @2
-        cmp     ptr3
+n8lumod:jsr     n8ldivide
         lda     regsave
-        sbc     ptr4
-        bcc     @3
-@2:     txa
-        sec
-        sbc     ptr3
-        tax
-        lda     regsave
-        sbc     ptr4
-        sta     regsave
-        inc     ptr1
-@3:     txa
-        dey
-        bne     @1
-        sta     sreg
+        ldx     regsave+2
         rts

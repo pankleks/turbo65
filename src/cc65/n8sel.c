@@ -3557,7 +3557,7 @@ static void Assign (int R, Node* N)
         }
         return;
     }
-    if (N->Op != N_VREG && N8_IsRoutine (N)) {
+    if (N->Op != N_VREG && N8_IsRoutine (F, N)) {
         Routine (&D, N);
         return;
     }

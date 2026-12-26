@@ -30,6 +30,7 @@ In the README, speed is relative to the first cc65 column and size to the second
 **To know.**
 
 - Turbo65 compiles the program as a whole, in three passes. LLVM-MOS optimizes at link time, which is its default. The others compile each file on its own; each program is one file.
+- The start-up file is in assembler. For Turbo65 it says `; program-info: plain` (see [65816.md](65816.md)). Without that line the compiler must expect the worst of it, and the programs are about 15 % slower and larger.
 - cc65 V2.19 and LLVM-MOS make 8-bit code. Only Turbo65, vbcc and tcc816 use the 16-bit registers.
 - The size is that of the program's own code and constants. *Size with library* is the whole image, with the library and the start-up code. The image of tcc816 is a SNES cartridge and can't be compared.
 - Turbo65 has 200 bytes of zero page for variables here. With the default of 80 bytes the results are the same for these programs.

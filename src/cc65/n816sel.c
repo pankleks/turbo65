@@ -1131,6 +1131,37 @@ static void MulConst (Node* N, int Need)
     TempUsed = Old;
 }
 
+static void ModBits (Node* N)
+/* x - x / 2^k * 2^k: a negative number rounds towards zero */
+{
+    int K = N8_ModBits (F, N);
+    int L = N8_NewLabel ();
+    int Old = TempUsed;
+    Node* V = N->A;
+    Opnd O;
+    if (Kind (V, 2) == 1) {
+        EvalA (V, 2);
+        V = Fit (V, 2);
+    } else {
+        V = ToTemp (V, 2);
+    }
+    Imm (I_CMP, 0x8000, 2);
+    if (K == 1) {
+        Imm (I_ADC, 0, 2);
+    } else {
+        Branch (I_BCC, L);
+        Imm (I_ADC, (1 << K) - 2, 2);                   /* (the carry is set) */
+        Label (L);
+    }
+    Imm (I_AND, 0xFFFF ^ ((1 << K) - 1), 2);
+    Imm (I_EOR, 0xFFFF, 2);
+    O = Get (V, 2);
+    Op0 (I_SEC, 0, 0);
+    OpO (I_ADC, &O, 2);
+    SetA (0, 0);
+    TempUsed = Old;
+}
+
 static void ShiftVar (Node* N, int Need)
 /* Shift of a word by a value: routines with the count in Y, that is 65535 afterwards */
 {
@@ -1497,6 +1528,10 @@ static void EvalA (Node* N, int Need)
             ShiftWord (N_ASR, K, 2, 0, -1);
             break; }
 
+        case N_MOD:
+            ModBits (N);
+            break;
+
         default:
             if (IS_CMP (N->Op)) {
                 Bool (N);
@@ -1791,10 +1826,42 @@ static void LoadBoth (Node* A, Node* B, int Commutes)
     }
 }
 
+static int Current;                     /* the statement in work */
+static int Finished;                    /* this one is done already */
+
+static Node* OtherResult (const Node* N)
+/* Is the next statement the remainder of this division (see n816div.c)? Then its register, else 0. Not for signed long numbers: there
+** is no routine for both
+*/
+{
+    const Stmt* S = F->St[Current];
+    const Node* M;
+    if (S->Op != S_ASSIGN || S->A != N || Current + 1 == F->StCount || (N->Op != N_UDIV && (N->Op != N_DIV || N->Size != 2))) {
+        return 0;
+    }
+    S = F->St[Current + 1];
+    M = S->A;
+    if (S->Op != S_ASSIGN || M->Op != (N->Op == N_UDIV ? N_UMOD : N_MOD) || M->Size != N->Size || !N8_SameTree (N->A, M->A) ||
+        !N8_SameTree (N->B, M->B) || F->V[S->R].Loc < 0) {
+        return 0;
+    }
+    return N8_Reg (F, S->R);
+}
+
+static void LoadScratch (int Off)
+/* What a routine left there to A */
+{
+    Opnd O = StaticPlace (LOC_SCRATCH + Off, 0);
+    OpO (I_LDA, &O, 2);
+    Lose (&Now.A);
+    Flags = 0;
+}
+
 static void LongRoutine (Node* N, Node* To)
 /* ptr1, ptr2 = ptr1, ptr2 OP ptr3, ptr4 */
 {
     static const char* Name;
+    Node* Rest;
     int Old = TempUsed;
     int R1, R2;
     if (N->Op == N_MUL) {               /* of two numbers of 16 bits? */
@@ -1820,10 +1887,11 @@ static void LongRoutine (Node* N, Node* To)
     F->V[R1].Loc = LOC_SCRATCH + 6;
     F->V[R2].Loc = LOC_SCRATCH + SCRATCH_VARS;
     CHECK (TempUsed == 0);
+    Rest = OtherResult (N);
     switch (N->Op) {
         case N_MUL:  Name = "n8lmul"; break;
         case N_DIV:  Name = "n8ldiv"; break;
-        case N_UDIV: Name = "n8ludiv"; break;
+        case N_UDIV: Name = Rest ? "n8ldivide" : "n8ludiv"; break;
         case N_MOD:  Name = "n8lmod"; break;
         case N_UMOD: Name = "n8lumod"; break;
         case N_SHL:  Name = "n8lshl"; break;
@@ -1843,8 +1911,25 @@ static void LongRoutine (Node* N, Node* To)
     Call (Name);
     F->V[R1].Loc = F->V[R2].Loc = -1;
     TempUsed = Old;
-    /* the result: A and X */
     ForgetAll ();
+    if (Rest) {
+        /* the quotient is in ptr1, ptr2, and its variable is not in the scratch bytes, since it lives across the next statement.
+        ** The remainder is in regsave, that may be its place
+        */
+        LoadScratch (6);
+        StorePart (To, 0);
+        LoadScratch (8);
+        StorePart (To, 2);
+        if (F->V[Rest->R].OnStack || F->V[Rest->R].Loc != LOC_SCRATCH + 2) {
+            LoadScratch (2);
+            StorePart (Rest, 0);
+            LoadScratch (4);
+            StorePart (Rest, 2);
+        }
+        Finished = Current + 1;
+        return;
+    }
+    /* the result: A and X */
     StorePart (To, 0);
     Op0 (I_TXA, 2, 2);
     Lose (&Now.A);
@@ -2065,7 +2150,7 @@ static void EvalLong (Node* N, Node* To)
     if (N8_SameTree (N, To)) {
         return;
     }
-    if (N8_IsRoutine (N)) {
+    if (N8_IsRoutine (F, N)) {
         LongRoutine (N, To);
         return;
     }
@@ -2590,27 +2675,66 @@ static iop_t ShiftOp (const Node* N, const Node* Of)
     return I_LABEL;
 }
 
-static void Routine16 (int R, Node* N)
-/* Multiplication, division: A OP X */
+static void Result (int R, const Node* N)
+/* A, all 16 bits, to the variable */
 {
-    static const char* Name;
-    Node* A = N->A;
-    Node* B = N->B;
-    switch (N->Op) {
-        case N_MUL:  Name = "n8mul"; break;
-        case N_DIV:  Name = "n8div"; break;
-        case N_UDIV: Name = "n8udiv"; break;
-        case N_MOD:  Name = "n8mod"; break;
-        default:     Name = "n8umod"; break;
-    }
-    LoadBoth (A, B, N->Op == N_MUL);
-    TempUsed = 0;
-    Call (Name);
-    ForgetAll ();
     KillReg (R);
     StoreReg (R, 0);
     SetA (N8_Reg (F, R), N->Size == 1 ? 1 : 2);     /* (of a char only the low byte is right) */
     Flags = 0;
+}
+
+static void Part16 (const Node* N, int Rest)
+/* The quotient or the remainder to A */
+{
+    Lose (&Now.A);
+    if (N->Short) {                                 /* both are in A */
+        if (Rest) {
+            Op0 (I_XBA, 0, 0);
+        }
+        Imm (I_AND, 0xFF, 2);
+    } else if (!Rest) {
+        LoadScratch (SCRATCH_VARS);                 /* (ptr3) */
+    }
+}
+
+static void Routine16 (int R, Node* N)
+/* Multiplication, division: A OP X */
+{
+    static const char* Name;
+    Node* Rest = OtherResult (N);
+    switch (N->Op) {
+        case N_MUL:  Name = N->Short ? "n8mul8" : "n8mul"; break;
+        case N_DIV:  Name = Rest ? "n8sdivide" : "n8div"; break;
+        case N_UDIV: Name = N->Short ? "n8udiv8" : Rest ? "n8divide" : "n8udiv"; break;
+        case N_MOD:  Name = "n8mod"; break;
+        default:     Name = N->Short ? "n8udiv8" : "n8umod"; break;
+    }
+    LoadBoth (N->A, N->B, N->Op == N_MUL);
+    TempUsed = 0;
+    Call (Name);
+    ForgetAll ();
+    if (Rest) {                                     /* one after the other, that for A last */
+        int RestLast = F->V[Rest->R].Loc == LOC_REG + REG_A;
+        int First = RestLast ? R : Rest->R;
+        int ByX = F->V[First].Loc == LOC_REG + REG_Y;
+        if (N->Short || RestLast) {
+            Op0 (ByX ? I_TAX : I_TAY, 2, 2);
+        }
+        Part16 (N, !RestLast);
+        Result (First, N);
+        if (N->Short || RestLast) {
+            Op0 (ByX ? I_TXA : I_TYA, 2, 2);
+        }
+        Part16 (N, RestLast);
+        Result (RestLast ? Rest->R : R, N);
+        Finished = Current + 1;
+        return;
+    }
+    if (N->Short && N->Op != N_MUL) {
+        Part16 (N, N->Op == N_UMOD);
+    }
+    Result (R, N);
 }
 
 static void NoteFlags (int R)
@@ -2684,7 +2808,7 @@ static void Assign (int R, Node* N)
         EvalLong (N->Size == 4 ? N : N8_Ext (N, 4, 1), Self);
         return;
     }
-    if (N8_IsRoutine (N)) {
+    if (N8_IsRoutine (F, N)) {
         Routine16 (R, N);
         return;
     }
@@ -3702,7 +3826,8 @@ int N8_Select (Fn* Func, int Bytes)
             LStates[S->L & 0xFFFF].Seen = 0;
         }
     }
-    TempUsed = XBusy = YBusy = Pushed = Failed = FlagsVar = 0;
+    TempUsed = XBusy = YBusy = Pushed = Failed = FlagsVar = Current = 0;
+    Finished = -1;
     LastIdx = 0;
     RegVars ();
     for (I = 0; I < 3; ++I) {
@@ -3720,6 +3845,11 @@ int N8_Select (Fn* Func, int Bytes)
     for (I = J = 0; I < F->StCount && !Failed; ++I) {
         Stmt* S = F->St[I];
         int From = F->ICount;
+        if (I == Finished) {
+            CheckVars (I);
+            continue;
+        }
+        Current = I;
         TempUsed = 0;
         while (J + 1 < N8_BlockCount && I >= N8_Blocks[J].End) {
             ++J;

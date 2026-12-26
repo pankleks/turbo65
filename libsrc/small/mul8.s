@@ -2,6 +2,7 @@
 ; Ullrich von Bassewitz, 2009-08-17
 ;
 ; CC65 runtime: multiplication for ints. Short versions.
+; Short and slower, for cl65 --small.
 ;
 
         .export         tosumula0, tosmula0

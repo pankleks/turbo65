@@ -6,9 +6,9 @@
 ;
 
         .export         _itoa, _utoa
-        .import         addysp1
+        .import         addysp1, udiv16by8
         .import         __hextab
-        .importzp       c_sp, sreg, ptr2, ptr3, tmp1
+        .importzp       c_sp, ptr1, ptr2, ptr3, ptr4
 
 .rodata
 specval:
@@ -19,7 +19,7 @@ specval:
 ; Common subroutine to pop the parameters and put them into core
 ;
 
-dopop:  sta     tmp1            ; will lose high byte
+dopop:  sta     ptr4            ; will lose high byte
         ldy     #0
         lda     (c_sp),y
         sta     ptr2
@@ -30,10 +30,10 @@ dopop:  sta     tmp1            ; will lose high byte
         sta     ptr3+1
         iny
         lda     (c_sp),y
-        sta     sreg
+        sta     ptr1
         iny
         lda     (c_sp),y
-        sta     sreg+1
+        sta     ptr1+1
         jmp     addysp1         ; Bump stack pointer
 
 ;
@@ -45,7 +45,7 @@ _itoa:  jsr     dopop           ; pop the arguments
 ; We must handle $8000 in a special way, since it is the only negative
 ; number that has no positive 16-bit counterpart
 
-        ldy     tmp1            ; get radix
+        ldy     ptr4            ; get radix
         cpy     #10
         bne     utoa
         cmp     #$00
@@ -63,7 +63,7 @@ L1:     lda     specval,y       ; copy -32768
 ; Check if the value is negative. If so, write a - sign and negate the
 ; number.
 
-L2:     lda     sreg+1          ; get high byte
+L2:     lda     ptr1+1          ; get high byte
         bpl     utoa
         lda     #'-'
         ldy     #0
@@ -72,15 +72,15 @@ L2:     lda     sreg+1          ; get high byte
         bne     L3
         inc     ptr2+1
 
-L3:     lda     sreg
+L3:     lda     ptr1
         eor     #$FF
         clc
         adc     #$01
-        sta     sreg
-        lda     sreg+1
+        sta     ptr1
+        lda     ptr1+1
         eor     #$FF
         adc     #$00
-        sta     sreg+1
+        sta     ptr1+1
         jmp     utoa
 
 ;
@@ -94,26 +94,15 @@ _utoa:  jsr     dopop           ; pop the arguments
 utoa:   lda     #$00
         pha                     ; sentinel
 
-; Divide sreg/tmp1 -> sreg, remainder in a
+; Divide ptr1/ptr4 -> ptr1, remainder in a
 
-L5:     ldy     #16             ; 16 bit
-        lda     #0              ; remainder
-L6:     asl     sreg
-        rol     sreg+1
-        rol     a
-        cmp     tmp1
-        bcc     L7
-        sbc     tmp1
-        inc     sreg
-L7:     dey
-        bne     L6
-
+L5:     jsr     udiv16by8
         tay                     ; get remainder into y
         lda     __hextab,y      ; get hex character
         pha                     ; save char value on stack
 
-        lda     sreg
-        ora     sreg+1
+        lda     ptr1
+        ora     ptr1+1
         bne     L5
 
 ; Get the characters from the stack into the string

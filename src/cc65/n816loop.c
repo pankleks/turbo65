@@ -415,7 +415,7 @@ static void Split (int R)
 
 static int CallAt (const Stmt* S)
 {
-    return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (S->A));
+    return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A));
 }
 
 static int WantsSplit (int R)
@@ -827,7 +827,7 @@ static int Reenters (const Stmt* S)
 static int Destroys (const Stmt* S)
 /* Does it leave nothing in A, X and Y? (as in n816loc.c) */
 {
-    return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (S->A));
+    return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A));
 }
 
 static int EveryCall;                   /* what SaveAtCalls is about */

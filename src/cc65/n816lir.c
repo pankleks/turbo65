@@ -1684,7 +1684,8 @@ static int RoutineCycles (const char* Name)
 {
     static const struct { const char* Name; int Cycles; } R[] = {
         { "n8push2", 170 }, { "n8push", 76 }, { "n8room", 60 }, { "n8subsp", 78 }, { "n8addsp", 72 }, { "n8sh", 100 }, { "n8asr", 100 },
-        { "n8mul", 200 }, { "n8u", 300 }, { "n8div", 300 }, { "n8mod", 300 }, { "n8l", 600 }
+        { "n8mul8", 150 }, { "n8mul", 360 }, { "n8umull", 480 }, { "n8smull", 560 }, { "n8udiv8", 260 }, { "n8u", 400 }, { "n8div", 400 },
+        { "n8mod", 400 }, { "n8sdiv", 500 }, { "n8lmul", 900 }, { "n8ldiv", 1200 }, { "n8lu", 1200 }, { "n8lmod", 1200 }, { "n8l", 600 }
     };
     unsigned I;
     for (I = 0; I < sizeof (R) / sizeof (R[0]); ++I) {

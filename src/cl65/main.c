@@ -186,6 +186,10 @@ static unsigned CFileCount   = 0;
 /* The runtime for the code of the compiler */
 #define N816_LIB        "n816.lib"
 
+/* Shorter and slower routines for multiplications and divisions */
+#define SMALL_LIB       "small.lib"
+static int      Small        = 0;       /* --small */
+
 /* What the functions of the libraries do, and more temporary files of
 ** CompileProgram()
 */
@@ -594,13 +598,22 @@ static void PrepareLink (void)
         /* Determine which target library is needed */
         SetTargetFiles ();
 
-        /* The runtime of the 65816 comes first: it has its own longjmp() */
+        /* A group, since the other libraries need the short routines, too */
+        if (Small && !OtherTargetLib) {
+            CmdAddArg (&LD65, "--start-group");
+            CmdAddArg (&LD65, SMALL_LIB);
+        }
+
+        /* The runtime of the 65816 comes before the library: it has its own longjmp() */
         if (GetProgramCPU () == CPU_65816) {
             CmdAddArg (&LD65, N816_LIB);
         }
 
         if (TargetLib) {
             CmdAddArg (&LD65, TargetLib);
+        }
+        if (Small && !OtherTargetLib) {
+            CmdAddArg (&LD65, "--end-group");
         }
     }
 
@@ -1072,6 +1085,9 @@ static void ModuleInfo (void)
         }
     }
     if (!NoTargetLib) {
+        if (Small && !OtherTargetLib) {
+            CmdAddArg (&Cmd, SMALL_LIB);
+        }
         CmdAddArg (&Cmd, N816_LIB);
         CmdAddArg (&Cmd, TargetLib);
     }
@@ -1365,7 +1381,7 @@ static void Usage (void)
             "  --register-vars\t\tEnable register variables\n"
             "  --rodata-name seg\t\tSet the name of the RODATA segment\n"
             "  --signed-chars\t\tDefault characters are signed\n"
-            "  --small\t\t\tSmall code: -Oirs --codesize 50\n"
+            "  --small\t\t\tSmall code: -Oirs --codesize 50, short library routines\n"
             "  --standard std\t\tLanguage standard (c89, c99, cc65)\n"
             "  --start-addr addr\t\tSet the default start address\n"
             "  --static-locals\t\tMake local variables static\n"
@@ -1614,6 +1630,7 @@ static void OptFast (const char* Opt attribute ((unused)),
 {
     AddOptimization ("-Oirs");
     CmdAddArg2 (&CC65, "--codesize", "300");
+    Small = 0;
 }
 
 
@@ -1872,6 +1889,7 @@ static void OptSmall (const char* Opt attribute ((unused)),
 {
     AddOptimization ("-Oirs");
     CmdAddArg2 (&CC65, "--codesize", "50");
+    Small = 1;
 }
 
 

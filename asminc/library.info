@@ -1,0 +1,37 @@
+# What the 65816 code generator must know of cc65's C library: cc65 --program-info library.info --program-info ... (src/cc65/n816prog.c)
+# These never call a function of the program:
+N __afailed __bzero __heapadd __heapblocksize __heapmaxavail __heapmemavail __mappederrno __poserror __randomize __seterrno
+N __setjmp __sig_dfl __sig_ign __stroserror __swap _fopen _sysremove _time_t_to_tm abs adler32 asctime atoi atol bgcolor
+N bordercolor bzero calloc cbm_close cbm_closedir cbm_k_acptr cbm_k_basin cbm_k_bsout cbm_k_chkin cbm_k_chrin cbm_k_chrout
+N cbm_k_ciout cbm_k_ckout cbm_k_clall cbm_k_close cbm_k_clrch cbm_k_getin cbm_k_iobase cbm_k_listen cbm_k_load cbm_k_open
+N cbm_k_readst cbm_k_save cbm_k_scnkey cbm_k_second cbm_k_setlfs cbm_k_setnam cbm_k_settim cbm_k_talk cbm_k_tksa cbm_k_udtim
+N cbm_k_unlsn cbm_k_untlk cbm_load cbm_open cbm_opendir cbm_read cbm_readdir cbm_save cbm_write cclear cclearxy cgetc cgets chdir
+N chline chlinexy clearerr clock_getres clock_gettime clock_settime close closedir clrscr cpeekc cpeekcolor cpeekrevers cpeeks
+N cprintf cputc cputcxy cputhex16 cputhex8 cputs cputsxy crc32 creat cscanf ctime cursor cvline cvlinexy decompress_lz4
+N decompress_lzsa1 decompress_lzsa2 decompress_zx02 decompress_zx02_fast div doesclrscrafterexit em_commit em_copyfrom em_copyto
+N em_install em_load_driver em_map em_pagecount em_uninstall em_unload em_use fclose fdopen feof ferror fflush fgetc fgetpos fgets
+N fileno fopen fprintf fputc fputs fread free freopen fscanf fseek fsetpos ftell fwrite get_tv getchar getcpu getcwd getenv getopt
+N gets gmtime gotox gotoxy gotoy htonl htons idiv32by16r16 imaxabs imul16x16r32 imul8x8r16 inflatemem isalnum isalpha isascii
+N isatty isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit itoa joy_clear_ptr joy_count joy_install
+N joy_load_driver joy_read joy_uninstall joy_unload kbhit kbrepeat labs localeconv localtime longjmp lseek ltoa malloc memchr
+N memcmp memcpy memmove memset mkdir mktime mod_free mul20 mul40 ntohl ntohs open opendir perror posix_memalign printf putchar
+N putenv puts rand read readdir realloc remove rename reset_brk reset_irq revers rewind rewinddir rmdir scanf screensize seekdir
+N ser_clear_ptr ser_close ser_get ser_install ser_ioctl ser_load_driver ser_open ser_put ser_status ser_uninstall ser_unload
+N setlocale sleep snprintf sprintf srand sscanf stpcpy strcasecmp strcasestr strcat strchr strcmp strcoll strcpy strcspn strdup
+N strerror strftime stricmp strlen strlen_ptr4 strlower strlwr strncasecmp strncat strncmp strncpy strndup strnicmp strnlen strpbrk
+N strqtok strrchr strspn strstr strtoimax strtok strtol strtoul strtoumax strupper strupr strxfrm syncfs telldir textcolor tgi_arc
+N tgi_aspectratio tgi_bar tgi_charheight tgi_charwidth tgi_circle tgi_clear tgi_color tgi_colorcount tgi_curx tgi_cury tgi_done
+N tgi_ellipse tgi_error tgi_flags tgi_font tgi_fontheight tgi_fontwidth tgi_free_vectorfont tgi_getaspectratio tgi_getcolor
+N tgi_getcolorcount tgi_getdefpalette tgi_geterror tgi_geterrormsg tgi_getmaxcolor tgi_getmaxx tgi_getmaxy tgi_getpagecount
+N tgi_getpalette tgi_getpixel tgi_gettextheight tgi_gettextwidth tgi_getxres tgi_getyres tgi_gmode tgi_gotoxy tgi_imulround
+N tgi_init tgi_install tgi_install_vectorfont tgi_ioctl tgi_line tgi_lineto tgi_load_driver tgi_load_vectorfont tgi_outtext
+N tgi_outtextxy tgi_pagecount tgi_pieslice tgi_setaspectratio tgi_setcolor tgi_setdrawpage tgi_setpalette tgi_setpixel
+N tgi_settextdir tgi_settextscale tgi_settextstyle tgi_setviewpage tgi_textdir tgi_textscaleh tgi_textscalew tgi_uninstall
+N tgi_unload tgi_vectorchar tgi_vectorfont tgi_xmax tgi_xres tgi_ymax tgi_yres time toascii tolower toupper tzset udiv32by16r16
+N ultoa umul16x16r32 umul16x8r32 umul8x8r16 uname uncompress ungetc unlink utoa vcprintf vcscanf vfprintf vfscanf vprintf vscanf
+N vsnprintf vsprintf vsscanf waitvsync wherex wherey write
+# These may call functions whose addresses are used, before they return:
+B qsort bsearch exit _exit abort atexit raise signal system exec _afailed _printf _scanf _sys mod_load mouse_install
+# These install an interrupt handler (their first argument):
+Q set_irq 0
+Q set_brk 0

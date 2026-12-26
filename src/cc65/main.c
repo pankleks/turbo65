@@ -579,9 +579,10 @@ static void OptCodeSize (const char* Opt, const char* Arg)
 
 
 static void OptProgInfo (const char* Opt attribute ((unused)), const char* Arg)
-/* --program-info file: what the whole program does (65816 only) */
+/* --program-info file: what the whole program does (65816 only). Several files are read one after the other */
 {
-    N8_ProgIn = Arg;
+    N8_ProgFiles = xrealloc (N8_ProgFiles, (N8_ProgIn + 1) * sizeof (char*));
+    N8_ProgFiles[N8_ProgIn++] = Arg;
 }
 
 

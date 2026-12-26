@@ -1,20 +1,33 @@
 /* n816prog.c - 65816 code generator, part 6: the functions of the file, and what is known of the whole program. See n816.h
 **
-** cc65 --program-info-out writes for every C file what its functions do; sdk/cc.sh puts all of it into one file, adds what the
-** assembly files refer to, and compiles again with --program-info. Lines of that file:
+** cc65 --program-info-out writes for every C file what its functions do. All of it together, and what is to be known of the assembly
+** files and the libraries, is given to a second run with --program-info (more than one file is possible). Lines of these files:
 **
 **   F file name flags ret sizes zp ram    a function of a C file. flags: s static, v variadic, m main, - none; ret: bytes; sizes of
 **                                         the arguments, e.g. 2,1u,4 (or -); zp, ram: bytes it wants for variables and for arrays
-**   C name sizes                          it calls that function with such arguments (F, C, I: of the last F)
+**   C name sizes args                     it calls that function with such arguments (F, C, I: of the last F). args: one character for
+**                                         each, ? is a value that may be the address of a function
+**   P name arg function                   it calls that function, and argument number arg (from 0 on) is the address of a function
 **   I                                     it calls through a pointer
 **   T name                                the address of this function or number is used in this C file
 **   V name m x, W name m x                one vote for the sizes of the registers at its entry, at its return
-**   H name (or *)                         it is given to on_tick: runs in the interrupt
+**   G name                                a variable of this C file
+**   H name variable                       its address is stored in this variable, that is none of this C file, or (-) at an address, or
+**                                         used by inline assembly code: it may run at any time, in an interrupt, if no file has a G
+**                                         for the variable
 **   A file                                an assembly file. After it: D name  defines, R name  refers to, I  jumps through a pointer,
-**                                         H  is a part of the interrupt. D name_16: a second entry of the function "name", called
+**                                         H  may run in an interrupt. D name_16: a second entry of the function "name", called
 **                                         in native mode with 16 bits: the last argument in A, the others on the C stack, the
 **                                         result in A (4 bytes: A and X). Such a function calls no C
 **                                         functions unless there is also a D name_16via
+**   N name ...                            library functions that never call a function of the program
+**   B name ...                            .. that may call those whose addresses are used, before they return (qsort)
+**   Q name arg                            this argument of the library function is the address of an interrupt handler
+**
+** A function that is not in the program and in none of the last three lines may do anything with functions whose addresses are used:
+** call them, and those that it gets as an argument also later, in an interrupt. So wrong code cannot come from a line that is missing.
+** cc65's own library is described in asminc/library.info. If the program has its own function with a name from there, library functions
+** may call that one too.
 **
 ** From it every compiler run works out the same: which functions can be active at the same time. The others may share memory, so
 ** variables and arguments have fixed places in two areas, zframe in the zero page and aframe. A function's part of them lies
@@ -41,7 +54,8 @@
 #include "symentry.h"
 #include "symtab.h"
 
-const char* N8_ProgIn = 0;
+const char** N8_ProgFiles = 0;
+int N8_ProgIn = 0;
 const char* N8_ProgOut = 0;
 const char* N8_FileName = "";
 int         N8_ZPSize = 80;
@@ -127,17 +141,54 @@ static int FindFn (const char* Name, const char* File)
     return -1;
 }
 
-static int CallsBack (const char* Name)
-/* Functions of cc65's library that call a function they are given */
+/* what is known of library functions: 'N', 'B', or the number of an argument (Q) */
+typedef struct { const char* Name; int Kind; } Outside;
+static Outside* Outs;
+static int OutsCount, OutsMax;
+
+static void AddOutside (const char* Name, int Kind)
 {
-    static const char* const Names[] = { "qsort", "bsearch", "exit", "atexit", 0 };
     int I;
-    for (I = 0; Names[I]; ++I) {
-        if (strcmp (Names[I], Name) == 0) {
-            return 1;
+    for (I = 0; I < OutsCount; ++I) {
+        if (strcmp (Outs[I].Name, Name) == 0) {
+            Outs[I].Kind = Kind;                /* (the last line about it counts) */
+            return;
         }
     }
-    return 0;
+    if (OutsCount == OutsMax) {
+        OutsMax = OutsMax ? 2 * OutsMax : 512;
+        Outs = xrealloc (Outs, OutsMax * sizeof (Outside));
+    }
+    Outs[OutsCount].Name = xstrdup (Name);
+    Outs[OutsCount++].Kind = Kind;
+}
+
+static int OutsideKind (const char* Name)
+/* .. of a function that is not a C function of the program, -1: nothing is known */
+{
+    int I;
+    for (I = 0; I < OutsCount; ++I) {
+        if (strcmp (Outs[I].Name, Name) == 0) {
+            return Outs[I].Kind;
+        }
+    }
+    return Defined (Name, "_16") >= 0 ? 'N' : -1;
+}
+
+static int Replaced;                    /* the program has its own version of a library function (write, malloc): others may call it */
+
+static int CallsBack (const char* Name)
+/* May it call functions whose addresses are used, before it returns? */
+{
+    int K = OutsideKind (Name);
+    return K == 'B' || K < 0 || (Replaced && Defined (Name, "_16") < 0);
+}
+
+static int ForInterrupt (const char* Name, int Arg)
+/* May it keep the function that it gets as this argument for an interrupt? */
+{
+    int K = OutsideKind (Name);
+    return K < 0 || K == Arg;
 }
 
 static void AddCall (PFn* F, int To)
@@ -327,10 +378,13 @@ static char* Word (char** Line)
     return W;
 }
 
-typedef struct { char Kind; char* File; char* Name; char* Sizes; int N, X; } Ref;
+typedef struct { char Kind; char* File; char* Name; char* Sizes; char* Third; int N; } Ref;
 
 static char** Escaped;                  /* names of data whose addresses are used, or that assembly files know */
 static int EscapedCount, EscapedMax;
+
+static char** Vars;                     /* the variables of the C files */
+static int VarCount;
 
 static void AddEscaped (const char* Name)
 {
@@ -350,69 +404,97 @@ static void Load (void)
 {
     static char Buf[2000];
     FILE* In;
+    int FileNo;
     Ref* R = 0;
     int RCount = 0, RMax = 0, I, J, Cur = -1, AllIrq = 0;
     if (Loaded || N8_ProgIn == 0) {
         return;
     }
     Loaded = 1;
-    In = fopen (N8_ProgIn, "r");
-    if (In == 0) {
-        Fatal ("Cannot open '%s'", N8_ProgIn);
+    for (FileNo = 0; FileNo < N8_ProgIn; ++FileNo) {
+        In = fopen (N8_ProgFiles[FileNo], "r");
+        if (In == 0) {
+            Fatal ("Cannot open '%s'", N8_ProgFiles[FileNo]);
+        }
+        Cur = -1;
+        while (fgets (Buf, sizeof (Buf), In)) {
+            char* L = Buf;
+            char Kind = *Word (&L);
+            PFn* F;
+            switch (Kind) {
+                case 'F':
+                    Cur = NewPFn ();
+                    F = &P[Cur];
+                    F->File = xstrdup (Word (&L));
+                    F->Name = xstrdup (Word (&L));
+                    {
+                        const char* Flags = Word (&L);
+                        F->Static = strchr (Flags, 's') != 0;
+                        F->Variadic = strchr (Flags, 'v') != 0;
+                        F->Main = strchr (Flags, 'm') != 0;
+                    }
+                    F->Ret = atoi (Word (&L));
+                    F->Sizes = xstrdup (Word (&L));
+                    F->ZNeed = atoi (Word (&L));
+                    F->ANeed = atoi (Word (&L));
+                    break;
+                case 'A':
+                    Cur = NewPFn ();
+                    P[Cur].File = xstrdup (Word (&L));
+                    break;
+                case 'G':
+                    Vars = xrealloc (Vars, (VarCount + 1) * sizeof (char*));
+                    Vars[VarCount++] = xstrdup (Word (&L));
+                    break;
+                case 'D':
+                    Defs = xrealloc (Defs, (DefCount + 1) * sizeof (Define));
+                    Defs[DefCount].Name = xstrdup (Word (&L));
+                    Defs[DefCount++].N = Cur;
+                    break;
+                case 'I':
+                    CHECK (Cur >= 0);
+                    P[Cur].Indirect = 1;
+                    break;
+                case 'N': case 'B':
+                    for (;;) {
+                        const char* W = Word (&L);
+                        if (*W == 0) {
+                            break;
+                        }
+                        AddOutside (W, Kind);
+                    }
+                    break;
+                case 'Q':
+                    {
+                        const char* W = Word (&L);
+                        AddOutside (W, atoi (Word (&L)));
+                    }
+                    break;
+                case 'C': case 'P': case 'T': case 'H': case 'R': case 'V': case 'W':
+                    CHECK (Cur >= 0);
+                    if (RCount == RMax) {
+                        RMax = RMax ? 2 * RMax : 1024;
+                        R = xrealloc (R, RMax * sizeof (Ref));
+                    }
+                    R[RCount].Kind = Kind;
+                    R[RCount].N = Cur;
+                    R[RCount].File = P[Cur].File;
+                    R[RCount].Name = xstrdup (Word (&L));
+                    R[RCount].Sizes = xstrdup (Word (&L));
+                    R[RCount++].Third = xstrdup (Word (&L));
+                    break;
+                default:
+                    break;
+            }
+        }
+        fclose (In);
     }
-    while (fgets (Buf, sizeof (Buf), In)) {
-        char* L = Buf;
-        char Kind = *Word (&L);
-        PFn* F;
-        switch (Kind) {
-            case 'F':
-                Cur = NewPFn ();
-                F = &P[Cur];
-                F->File = xstrdup (Word (&L));
-                F->Name = xstrdup (Word (&L));
-                {
-                    const char* Flags = Word (&L);
-                    F->Static = strchr (Flags, 's') != 0;
-                    F->Variadic = strchr (Flags, 'v') != 0;
-                    F->Main = strchr (Flags, 'm') != 0;
-                }
-                F->Ret = atoi (Word (&L));
-                F->Sizes = xstrdup (Word (&L));
-                F->ZNeed = atoi (Word (&L));
-                F->ANeed = atoi (Word (&L));
-                break;
-            case 'A':
-                Cur = NewPFn ();
-                P[Cur].File = xstrdup (Word (&L));
-                break;
-            case 'D':
-                Defs = xrealloc (Defs, (DefCount + 1) * sizeof (Define));
-                Defs[DefCount].Name = xstrdup (Word (&L));
-                Defs[DefCount++].N = Cur;
-                break;
-            case 'I':
-                CHECK (Cur >= 0);
-                P[Cur].Indirect = 1;
-                break;
-            case 'C': case 'T': case 'H': case 'R': case 'V': case 'W':
-                CHECK (Cur >= 0);
-                if (RCount == RMax) {
-                    RMax = RMax ? 2 * RMax : 1024;
-                    R = xrealloc (R, RMax * sizeof (Ref));
-                }
-                R[RCount].Kind = Kind;
-                R[RCount].N = Cur;
-                R[RCount].File = P[Cur].File;
-                R[RCount].Name = xstrdup (Word (&L));
-                R[RCount].Sizes = xstrdup (Word (&L));
-                R[RCount++].X = atoi (Word (&L));
-                break;
-            default:
-                break;
+
+    for (I = 0; I < PCount; ++I) {
+        if (P[I].Name && !P[I].Static && !P[I].Main && OutsideKind (P[I].Name) >= 0) {
+            Replaced = P[I].Taken = 1;
         }
     }
-    fclose (In);
-
     for (I = 0; I < RCount; ++I) {
         int To = FindFn (R[I].Name, R[I].File);
         switch (R[I].Kind) {
@@ -422,8 +504,18 @@ static void Load (void)
                     if (P[To].Name && !SameSizes (P[To].Sizes, R[I].Sizes)) {
                         P[To].Mismatch = 1;
                     }
-                } else if (CallsBack (R[I].Name)) {
-                    P[R[I].N].Indirect = 1;
+                } else {
+                    if (CallsBack (R[I].Name)) {
+                        P[R[I].N].Indirect = 1;
+                    }
+                    for (J = 0; R[I].Third[J]; ++J) {
+                        AllIrq |= R[I].Third[J] == '?' && OutsideKind (R[I].Name) == J;
+                    }
+                }
+                break;
+            case 'P':
+                if (To < 0 && ForInterrupt (R[I].Name, atoi (R[I].Sizes)) && (To = FindFn (R[I].Third, R[I].File)) >= 0) {
+                    P[To].Irq = P[To].Taken = 1;
                 }
                 break;
             case 'T':
@@ -433,16 +525,17 @@ static void Load (void)
                 if (To >= 0) {
                     int K = R[I].Kind == 'V' ? 0 : 2;
                     ++P[To].Votes[K][atoi (R[I].Sizes) & 1 ? 1 : 2];
-                    ++P[To].Votes[K + 1][R[I].X & 1 ? 1 : 2];
+                    ++P[To].Votes[K + 1][atoi (R[I].Third) & 1 ? 1 : 2];
                 }
                 break;
             case 'H':
                 if (P[R[I].N].Name == 0) {      /* assembly code of the interrupt */
                     P[R[I].N].Irq = 1;
-                } else if (R[I].Name[0] == '*') {
-                    AllIrq = 1;
                 } else if (To >= 0) {
-                    P[To].Irq = P[To].Taken = 1;
+                    for (J = 0; J < VarCount && strcmp (Vars[J], R[I].Sizes) != 0; ++J) {
+                    }
+                    P[To].Irq |= J == VarCount;
+                    P[To].Taken = 1;
                 }
                 break;
             default:                            /* R */
@@ -790,10 +883,46 @@ static void PutAsm (const char* T)
             while (T[N] == '_' || (T[N] >= '0' && T[N] <= '9') || (T[N] >= 'a' && T[N] <= 'z') || (T[N] >= 'A' && T[N] <= 'Z')) {
                 ++N;
             }
-            fprintf (Info, "T %.*s\nC %.*s x\n", N - 1, T + 1, N - 1, T + 1);
+            fprintf (Info, "T %.*s\nC %.*s x .\n", N - 1, T + 1, N - 1, T + 1);
+            if (strchr ("#<>", T[-1])) {
+                fprintf (Info, "H %.*s -\n", N - 1, T + 1);
+            }
             T += N - 1;
         }
     }
+}
+
+static int Jumps (const char* T)
+/* Assembly code that calls something, not (only) a C function by its name? */
+{
+    while (*T == ' ' || *T == '\t') {
+        ++T;
+    }
+    return (T[0] == 'j' || T[0] == 'J') && strncmp (T + 3, " _", 2) != 0 && strncmp (T + 3, "\t_", 2) != 0;
+}
+
+static void PutGiven (const Node* N, const char* To, int Arg)
+/* The functions whose addresses are in the value: argument of the function To, or (Arg -1) stored there */
+{
+    if (N == 0) {
+        return;
+    }
+    if (N->Op == N_ADDR && N->S->Func && N->S->Name[0] == '_') {
+        if (Arg >= 0) {
+            fprintf (Info, "P %s %d %s\n", To, Arg, N->S->Name + 1);
+        } else {
+            fprintf (Info, "H %s %s\n", N->S->Name + 1, To);
+        }
+    }
+    PutGiven (N->A, To, Arg);
+    PutGiven (N->B, To, Arg);
+}
+
+static int IsHere (const char* Name)
+/* A variable that a C file has: this one, or it is no function's place (another file's table may be in assembly code) */
+{
+    const SymEntry* E = FindGlobalSym (Name);
+    return E && SymIsDef (E);
 }
 
 static void PutCalls (Fn* F)
@@ -807,6 +936,9 @@ static void PutCalls (Fn* F)
             PutTaken (S->Arg[J]);
         }
         if (S->Op == S_ASM) {
+            if (Jumps (S->Text)) {
+                fprintf (Info, "I\n");
+            }
             PutAsm (S->Text);
         }
         if (S->Op == S_CALL && S->A) {
@@ -817,15 +949,17 @@ static void PutCalls (Fn* F)
             for (J = 0; J < S->Count; ++J) {
                 fprintf (Info, "%s%d", J ? "," : "", S->Arg[J]->Size);
             }
-            fprintf (Info, S->Count ? "\n" : "-\n");
-            if (strcmp (S->S->Name, "_on_tick") == 0 && S->Count == 3) {
-                const Node* H = S->Arg[0];
-                if (H->Op == N_ADDR && H->S->Func) {
-                    fprintf (Info, "H %s\n", H->S->Name + 1);
-                } else if (H->Op != N_CONST) {
-                    fprintf (Info, "H *\n");
-                }
+            fprintf (Info, S->Count ? " " : "- ");
+            for (J = 0; J < S->Count; ++J) {
+                fputc (S->Arg[J]->Size == 2 && S->Arg[J]->Op != N_CONST && S->Arg[J]->Op != N_ADDR ? '?' : '.', Info);
             }
+            fprintf (Info, "\n");
+            for (J = 0; J < S->Count; ++J) {
+                PutGiven (S->Arg[J], S->S->Name + 1, J);
+            }
+        }
+        if (S->Op == S_STORE && !(S->A->Op == N_ADDR && (S->A->S->Frame || S->A->S->Name[0] != '_' || IsHere (S->A->S->Name + 1)))) {
+            PutGiven (S->B, S->A->Op == N_ADDR ? S->A->S->Name + 1 : "-", -1);          /* perhaps a vector */
         }
     }
 }
@@ -1059,6 +1193,7 @@ void N8_Finish (void)
 /* Compile all functions of the file */
 {
     Fn* F;
+    const SymEntry* E;
     int I;
     Asking = N8_ProgIn && N8_ProgOut;
     if (N8_ProgOut) {
@@ -1069,6 +1204,11 @@ void N8_Finish (void)
         fprintf (Info, "F %s %%data s 0 - 0 0\n", N8_FileName);
         for (I = 0; I < DataRefCount; ++I) {
             fprintf (Info, "T %s\n", DataRefs[I]);
+        }
+        for (E = GetGlobalSymTab ()->SymHead; E; E = E->NextSym) {
+            if ((E->Flags & SC_TYPEMASK) == SC_NONE && (E->Flags & SC_STORAGEMASK) != SC_STATIC && SymIsDef (E) && !IsTypeFunc (E->Type)) {
+                fprintf (Info, "G %s\n", E->Name);
+            }
         }
     }
     for (F = N8_Fns; F; F = F->Next) {

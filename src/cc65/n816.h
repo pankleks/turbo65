@@ -358,7 +358,8 @@ void  N8_Reach (Fn* F);                                 /* branches that need a 
 void  N8_Outline (void);
 
 /* n816prog.c */
-extern const char* N8_ProgIn;                           /* --program-info */
+extern const char** N8_ProgFiles;                       /* --program-info */
+extern int         N8_ProgIn;                           /* .. how many */
 extern const char* N8_ProgOut;                          /* --program-info-out */
 extern const char* N8_FileName;
 extern int         N8_ZPSize;                           /* --zp-frame */

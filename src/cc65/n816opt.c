@@ -2214,6 +2214,8 @@ static int AllUsesReachable (const Block* K, int At)
     return BIT_GET (K->Out, S->R) ? 0 : N;
 }
 
+static int64_t Most (const Node* N);
+
 static int AddsMore (const Node* N, int R)
 /* Is the register, or the register + a constant, added to something else? Then it is better a pointer: (r),y */
 {
@@ -2250,7 +2252,7 @@ static int Addresses (void)
     for (I = 0; I < F->StCount; ++I) {
         Stmt* S = F->St[I];
         if (S->Op == S_ASSIGN && Defs[S->R] == 1 && !F->V[S->R].Param && !F->V[S->R].Phi && S->A->Op == N_ADD && S->A->B->Op == N_ADDR &&
-            !S->A->B->S->Frame && NonNeg (S->A->A)) {
+            !S->A->B->S->Frame && NonNeg (S->A->A) && (!N8_Byte || Most (S->A->A) < 256)) {
             int R;
             for (J = 0; J < F->StCount && !StAddsMore (F->St[J], S->R); ++J) {
             }
@@ -2725,6 +2727,8 @@ static Node* NewValue (Node* N, const Stmt* S)
 static Node* Point (Node* N, int Size, Node* By);
 static Node* UsePointer (Node* N, Node* By);
 
+static int GivesAddress (const Stmt* S);
+
 static Node* UseOften (Node* N, Node* By)
 {
     return UseInstead (N, Often[0], By);
@@ -2749,7 +2753,10 @@ static void Follow (Node* (*Use) (Node*, Node*))
     }
     for (I = 0; I < F->StCount; ++I) {
         Stmt* S = F->St[I];
-        S->A = Use == UsePointer && S->Op == S_STORE ? UsePointer (Point (S->A, S->Size, By), By) : Use (S->A, By);
+        if (Use == UsePointer && (S->Op == S_STORE || GivesAddress (S))) {
+            S->A = Point (S->A, S->Op == S_STORE ? S->Size : 0, By);
+        }
+        S->A = Use (S->A, By);
         S->B = Use (S->B, By);
         for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
             S->Arg[J] = Use (S->Arg[J], By);
@@ -2846,7 +2853,7 @@ typedef struct {
     int N, Bytes;                       /* the first ones are bytes */
     Sym8* S;
     int64_t V;
-    int Size, Block;
+    int Size, Block;                    /* (Size 0: it is only worked out here, not used) */
 } Address;
 static Address Addr[300];
 static int AddrCount;
@@ -2936,6 +2943,21 @@ static void NoteAddresses (const Node* N, int Block)
     }
 }
 
+static int IsKept (int R)
+{
+    int I;
+    for (I = 0; I < KeptCount && KeptReg[I] != R; ++I) {
+    }
+    return I < KeptCount;
+}
+
+static int GivesAddress (const Stmt* S)
+/* r = v + x + array, and r is not one of our pointers */
+{
+    Address A;
+    return S->Op == S_ASSIGN && S->A->Op == N_ADD && S->A->Size == 2 && !IsKept (S->R) && Splits (S->A, 0, &A) && A.S;
+}
+
 static Node* Point (Node* N, int Size, Node* By)
 /* The address, made of the register if it can be */
 {
@@ -2969,16 +2991,25 @@ static Node* UsePointer (Node* N, Node* By)
     return N;
 }
 
-static int Adds (const Address* A)
-/* How many additions of 16 bits does the address need? */
+static int WideOps (const Node* N)
+/* Operations with 16 bits in a part of the address */
 {
-    int I, N = A->N - (A->Bytes > 0) + (A->S != 0);
-    if (N == 1 && A->S == 0) {
-        for (I = 0; I < A->N && !(A->T[I]->Op == N_VREG && (A->N == 1 || I >= A->Bytes)); ++I) {
-        }
-        return I == A->N;
+    switch (N->Op) {
+        case N_ADD: case N_SUB: return WideOps (N->A) + WideOps (N->B) + 1;
+        case N_SHL: case N_MUL: return 1;
+        case N_EXT: case N_LO:  return N->A->Size == 1 ? 0 : WideOps (N->A);
+        default:                return 0;
     }
-    return N - (A->S != 0 && A->N == 1 && A->Bytes);
+}
+
+static int Adds (const Address* A)
+/* How many of them does the address need? */
+{
+    int I, N = A->N - (A->Bytes > 0) + (A->S != 0) - 1;
+    for (I = A->Bytes; I < A->N; ++I) {
+        N += WideOps (A->T[I]);
+    }
+    return N;
 }
 
 static Node* Whole8 (const Address* A)
@@ -3011,6 +3042,8 @@ static int KeepAddress (void)
             }
             if (S->Op == S_STORE) {
                 NoteAddress (S->A, S->Size, B);
+            } else if (GivesAddress (S)) {
+                NoteAddress (S->A, 0, B);
             }
         }
     }
@@ -3019,7 +3052,7 @@ static int KeepAddress (void)
             Address P = Addr[I];
             Node* Value;
             int64_t G = 0;
-            int V[2], Count, Cost;
+            int V[2], Count, Cost, Bytes;
             if (Without >= 0) {
                 P.T[Without] = P.T[--P.N];
                 P.Bytes = 0;
@@ -3043,12 +3076,17 @@ static int KeepAddress (void)
             }
             for (J = 0; J < AddrCount; ++J) {
                 if (Adds (&Addr[J]) > 0 && Rest (&Addr[J], &P, &K)) {
-                    G += Adds (&Addr[J]) * (19 * LoopWeight (Addr[J].Block) + 13 * Price);
+                    G += (Adds (&Addr[J]) - (Addr[J].Size == 0 && (K >= 0 || Addr[J].V != P.V))) * (19 * LoopWeight (Addr[J].Block) + 13 * Price);
                 }
             }
-            Cost = Costs (Value) + 14;
+            K = Adds (&P) + (P.Bytes > 0);              /* (as much as it saves at each use) */
+            Cost = K * 19 + 4;
+            if (Costs (Value) + 14 > Cost) {
+                Cost = Costs (Value) + 14;
+            }
+            Bytes = K * 13 + 2;
             if (F->V[V[0]].Param || (Count == 2 && F->V[V[1]].Param)) {
-                G -= Cost + 14 * Price;
+                G -= Cost + Bytes * Price;
             }
             for (B = 0; B < N8_BlockCount && G > Gain; ++B) {
                 for (J = N8_Blocks[B].First; J < N8_Blocks[B].End; ++J) {
@@ -3058,7 +3096,7 @@ static int KeepAddress (void)
                         int Step = MovesBy (S, Value, S->R, &By);
                         int Number = Count == 1 && S->Op == S_ASSIGN && S->A->Op == N_CONST;
                         G -= LoopWeight (B) * (Number ? 10 : !Step ? Cost : By == 0 ? 0 : By >= -2 && By <= 2 ? 8 : 14);
-                        G -= Price * (Number ? 8 : !Step ? 14 : By == 0 ? 0 : By >= -2 && By <= 2 ? 6 : 11);
+                        G -= Price * (Number ? 8 : !Step ? Bytes : By == 0 ? 0 : By >= -2 && By <= 2 ? 6 : 11);
                     }
                     if (F->Rec != REC_NO && S->Op == S_CALL && BIT_GET (N8_Blocks[B].Out, V[0]) && BIT_GET (N8_Blocks[B].Out, V[Count - 1]) &&
                         N8_ProgReenters (F, S)) {

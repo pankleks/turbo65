@@ -2951,12 +2951,27 @@ static void Compare (Node* A, Node* B, int Size, int First, int Bias, int Signed
     }
 }
 
+static Node* HighBit (Node* N)
+/* x & $80, x & $8000: the byte whose sign tells it */
+{
+    int64_t V;
+    while (N->Op == N_EXT && N->Uns) {
+        N = N->A;
+    }
+    if (N->Op != N_AND || N->Size > 2 || N->B->Op != N_CONST) {
+        return 0;
+    }
+    V = N->B->V & (N->Size == 1 ? 0xFF : 0xFFFF);
+    return V == 0x80 || V == 0x8000 ? Lane (N->A, V == 0x8000) : 0;
+}
+
 static void Condition (Node* C, int Sense, int L)
 /* Jump to L if the condition is true (Sense = 1) or false */
 {
     nop_t Op;
     Node* A;
     Node* B;
+    Node* T;
     int64_t MinA, MaxA, MinB, MaxB;
     int Size, SA, SB, First = 0;
     while (C->Op == N_EXT || (C->Op == N_LO && C->A->Size == 1) || (IS_CMP (C->Op) && (C->Op == N_EQ || C->Op == N_NE) && IsNum (C->B, 0) &&
@@ -2967,12 +2982,22 @@ static void Condition (Node* C, int Sense, int L)
         C = C->A;
     }
     if (!IS_CMP (C->Op)) {
+        if ((T = HighBit (C)) != 0) {
+            Test (T);
+            BranchTo (Sense ? I_BMI : I_BPL, L);
+            return;
+        }
         Equality (C, Num (0, C->Size), C->Size, !Sense, L);
         return;
     }
     Op = Sense ? C->Op : N8_Inverse (C->Op);
     A = C->A;
     B = C->B;
+    if ((Op == N_EQ || Op == N_NE) && IsNum (B, 0) && (T = HighBit (A)) != 0) {
+        Test (T);
+        BranchTo (Op == N_EQ ? I_BPL : I_BMI, L);
+        return;
+    }
     if (A->Op == N_CONST && B->Op != N_CONST) {
         Node* T = A;
         A = B;

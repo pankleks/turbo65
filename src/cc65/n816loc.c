@@ -350,6 +350,12 @@ static void Analyze (void)
     }
 }
 
+static int PlaceFrom (int R)
+/* The variable whose place it gets: its own one or that of its twin */
+{
+    return F->V[R].Twin && F->V[R].Stay ? F->V[R].Twin - 1 : R;
+}
+
 static int Overlap (int R, int OnStack, int Loc)
 /* Does a place collide with that of a register living at the same time? */
 {
@@ -362,11 +368,9 @@ static int Overlap (int R, int OnStack, int Loc)
         }
     }
     for (I = 0; I < Copies; ++I) {              /* a copy may have the same place, but not a part of it */
-        int P = CopyA[I] == R ? CopyB[I] : CopyB[I] == R ? CopyA[I] : R;
+        int A = PlaceFrom (CopyA[I]), B = PlaceFrom (CopyB[I]);
+        int P = A == R ? B : B == R ? A : R;
         const VReg* V = &F->V[P];
-        if (V->Twin && V->Stay) {               /* (it gets the place of its twin) */
-            V = &F->V[V->Twin - 1];
-        }
         if (P != R && V->Loc >= 0 && V->Loc < LOC_REG && V->OnStack == OnStack && V->Loc != Loc &&
             Loc < V->Loc + N8_ROOM (V) && V->Loc < Loc + N8_ROOM (&F->V[R])) {
             return 1;

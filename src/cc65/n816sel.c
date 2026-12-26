@@ -1676,7 +1676,7 @@ static int PartReads (const Node* N, const Node* To, int Off)
         if (N->Op == N_VREG && N->R == To->R) {
             return N->V < Off + 2 && Off < N->V + N->Size;
         }
-        if (N->Op == N_VREG && !F->V[N->R].OnStack && !F->V[To->R].OnStack &&
+        if (N->Op == N_VREG && !F->V[N->R].OnStack == !F->V[To->R].OnStack &&
             F->V[N->R].Loc >= 0 && F->V[To->R].Loc >= 0) {
             /* (the operand of a routine may take the place of a variable that ends there) */
             long A = F->V[N->R].Loc + N->V;

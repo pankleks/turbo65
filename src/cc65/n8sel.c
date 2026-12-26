@@ -974,6 +974,9 @@ static int Decode (Node* A, int Size, Opnd* O)
     if (U.TooMany || U.N > 2) {
         return 0;
     }
+    if (U.S && U.V < 0 && U.V + 0x10000 < U.S->Size) {
+        U.V += 0x10000;                                         /* (an object of more than 32 KB) */
+    }
     if (U.N == 0) {
         O->Mode = AM_MEM;
         if (U.S && U.S->Frame) {
@@ -4201,6 +4204,7 @@ static void Entry (void)
     }
     if (Late) {
         if (LastSym) {
+            TempUsed = 3 << (SCRATCH_SIZE - SCRATCH_VARS - 2);  /* (A and X are there) */
             D = ToMem (ReadyAddr (AddrNode (LastSym, 0), F->LastSize), F->LastSize, 0);
         }
         for (K = 0; K < D.Size && K < F->LastSize && !Failed; ++K) {

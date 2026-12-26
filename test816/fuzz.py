@@ -826,7 +826,7 @@ def program(gen, g):
             o.append(proto(f, g) + ' {')
             for v, t in f.decl: o.append('    %s%s %s;' % ('static ' if v in f.statics else '', T[t], v))
             for v, t in f.pdecl: o.append('    %s *%s;' % (T.get(t, 'st'), v))
-            for v, t, k in f.larr: o.append('    %s %s[%d];' % (T[t], v, k))
+            for v, t, k in f.larr: o.append('    %s %s[%d];' % (T[t], v, k + (300 // SIZE[t] if gen.odd and f.no % 2 else 0)))       # (more than 256 bytes on the stack)
             for k, s in enumerate(f.body):
                 if k == f.top and f.again:              # (perhaps itself) called again, in part through a pointer
                     see = [x for x in gen.fns if not x.static or x.part == p]

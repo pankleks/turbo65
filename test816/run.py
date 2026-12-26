@@ -304,38 +304,43 @@ def irq(a):
 
 # ---- the proofs of faults that were found once
 
-MORE = {'cbm': ['cbk.c', 'cb.s'], 'm1a': ['m1b.c'], 'irq1': ['onirq.s'], 'irq2': ['onirq.s']}
-SIM = {'bank': ['--one-bank'], 'arr': ['--one-bank'], 'neg': ['--one-bank'], 'ptr': ['--one-bank'], 'stride': ['--one-bank'],
-       'irq1': ['--irq-random', '400'], 'irq2': ['--irq-random', '100']}
+FILES = {'cbm': ['cbk.c', 'cb.s'], 'm1a': ['m1b.c'], 'irq1': ['onirq.s'], 'irq2': ['onirq.s']}
+ARGS = {'bank': ['--one-bank'], 'arr': ['--one-bank'], 'neg': ['--one-bank'], 'ptr': ['--one-bank'], 'stride': ['--one-bank'],
+        'irq1': ['--irq-random', '400'], 'irq2': ['--irq-random', '100']}
 SEEDS = [20101168]                      # random programs that showed a fault
 EXIT = {'fp1': 43, 'st1': 1, 'reg': 255}          # (reg: sim816 fills the memory with $FF)
-PRINTS = {'cbm': b'434\n', 'l32': b'24\n', 'irq1': b'', 'irq2': b''}      # (the others: what the code for the 65C02 prints)
-WATCH = {'post': ('x', 'r1 w1'), 'wide': ('a', 'r2'), 'mul': ('x', 'r2'), 'reg': (0xD000, 'r2')}  # the accesses to a volatile variable
+PRINTS = {'cbm': b'434\n', 'l32': b'24\n', 'irq1': b'', 'irq2': b'', 'sj6': b'-697430002\n'}      # (the others: what the code for the 65C02 prints)
+ONLY816 = set()                         # programs with assembly code for the 65816
+WATCH = {'post': ('x', 'r1 w1'), 'vol2': ('v', 'r2'), 'wide': ('a', 'r2'), 'mul': ('x', 'r2'), 'reg': (0xD000, 'r2')}  # the accesses to a volatile variable
 
 def fault_one(name, label, opts, want):
+    """label 65C02: the old code generator, which tells what is right"""
     src = os.path.join(HERE, 'faults')
     w = os.path.join(WORK, 'faults')
     out = os.path.join(w, '%s.%s' % (name, label))
-    target, sim = ('sim65c02', 'sim65') if label == '65C02' else ('sim816', 'sim816')
-    r, o, e = run([tool('cl65'), '-t', target, *opts, '-Ln', out + '.lbl', '-o', out, *[os.path.join(src, f) for f in [name + '.c'] + MORE.get(name, [])]], w)
+    target, sim, byte = ('sim65c02', 'sim65', True) if label == '65C02' else (TARGET, SIM, TARGET != 'sim816')
+    files = [f.replace('onirq.s', 'onirq8.s') if byte else f for f in FILES.get(name, [])]
+    if label != '65C02': opts = MORE + opts
+    r, o, e = run([tool('cl65'), '-t', target, *opts, '-Ln', out + '.lbl', '-o', out, *[os.path.join(src, f) for f in [name + '.c'] + files]], w)
     if r: return 'does not compile: ' + first(e)
-    args = list(SIM.get(name, [])) if label != '65C02' else []
+    args = [x for x in ARGS.get(name, []) if not byte or x != '--one-bank'] if label != '65C02' else []
     if name in WATCH and label != '65C02':
         x = WATCH[name][0]
         if isinstance(x, str): x = int(re.search(r'al (\w+) \._%s\n' % x, text(open(out + '.lbl', 'rb').read()).decode())[1], 16)
-        args += ['--watch', str(x)]
+        args += ['--watch', '%d,%d' % (x, int(WATCH[name][1][1]) if byte else 1)]
     r, o, e = run([tool(sim), '-x', '900000000', *args, out], w)
     if want is None: return text(o)
-    if r != EXIT.get(name, 0) or text(o) != want: return 'exit code %d, %s %s' % (r, text(o)[:60], first(e))
+    if r != EXIT.get(name, 0) and not (byte and name == 'reg') or text(o) != want: return 'exit code %d, %s %s' % (r, text(o)[:60], first(e))
     if name in WATCH:
         seen = ' '.join(l.split()[0] + l.split()[2] for l in text(e).decode().split('\n') if l)
+        if byte: seen = seen.replace('r1 r1', 'r2')
         # (the first ones are those of the start-up code)
         if not seen.endswith(WATCH[name][1]) or seen.count('r') != 1: return 'accesses: ' + seen
     return ''
 
 def faults(a):
     clean('faults')
-    names = sorted({f[:-2] for f in os.listdir(os.path.join(HERE, 'faults')) if f.endswith('.c')} - {'cbk', 'm1b'})
+    names = sorted({f[:-2] for f in os.listdir(os.path.join(HERE, 'faults')) if f.endswith('.c')} - {'cbk', 'm1b'} - (set() if TARGET == 'sim816' else ONLY816))
     options = [x for x in OPTIONS if x[0] != 'none'] + [('small1', ['--small', '--no-whole-program']), ('fast1', ['--fast', '--no-whole-program'])]
     bad = 0
     with ThreadPoolExecutor(a.jobs) as ex:
@@ -368,7 +373,7 @@ def main():
     if a.cpu != '65816':
         global TARGET, SIM, MORE
         TARGET, SIM, MORE = 'sim' + a.cpu.lower(), 'sim65', ['--turbo']
-        a.what = a.what or ['suite', 'fuzz']
+        a.what = a.what or ['faults', 'suite', 'fuzz']
     names = {f.__name__: f for f in ALL}
     for n in a.what:
         if n not in names: p.error('no test %s' % n)

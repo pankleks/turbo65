@@ -92,6 +92,8 @@ extern FILE* stderr;
 #  define FILENAME_MAX      (1024+1)
 #elif defined(__SIM65C02__)
 #  define FILENAME_MAX      (1024+1)
+#elif defined(__SIM816__)
+#  define FILENAME_MAX      (1024+1)
 #else
 #  define FILENAME_MAX      (16+1)
 #endif

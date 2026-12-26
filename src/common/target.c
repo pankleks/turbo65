@@ -204,6 +204,7 @@ static const TargetEntry TargetMap[] = {
     {   "rp6502",       TGT_RP6502       },
     {   "sim6502",      TGT_SIM6502      },
     {   "sim65c02",     TGT_SIM65C02     },
+    {   "sim816",       TGT_SIM816       },
     {   "supervision",  TGT_SUPERVISION  },
     {   "sym1",         TGT_SYM1         },
     {   "telestrat",    TGT_TELESTRAT    },
@@ -259,6 +260,7 @@ static const TargetProperties PropertyTable[TGT_COUNT] = {
     { "geos-c-prn",     CPU_6502,       BINFMT_BINARY,      CTNone  },
     { "geos-c-in",      CPU_6502,       BINFMT_BINARY,      CTNone  },
     { "geos-c-in128",   CPU_6502,       BINFMT_BINARY,      CTNone  },
+    { "sim816",         CPU_65816,      BINFMT_BINARY,      CTNone  },
 };
 
 /* Target system */

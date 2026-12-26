@@ -60,13 +60,15 @@ TARGETS = agat         \
           rp6502       \
           sim6502      \
           sim65c02     \
+          sim816       \
           supervision  \
           sym1         \
           telestrat
 
 TARGETTEST = none     \
              sim6502  \
-             sim65c02
+             sim65c02 \
+             sim816
 
 DRVTYPES = emd \
            joy \
@@ -222,6 +224,13 @@ SRCDIRS = $(SRCDIR)
 
 ifeq ($(TARGET),geos-c-da)
   SRCDIRS := geos-c-da $(SRCDIRS)
+endif
+
+# The C functions of the library are compiled for the 65C02: they run in the
+# native mode of the 65816 as well, and one of them uses %g in __asm__
+ifeq ($(TARGET),sim816)
+  SRCDIRS += sim6502 none
+  CC65FLAGS += --cpu 65C02
 endif
 
 ifeq ($(TARGET),$(filter $(TARGET),$(CBMS)))

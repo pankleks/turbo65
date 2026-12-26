@@ -384,6 +384,10 @@ static void SetSys (const char* Sys)
             NewSymbol ("__SIM65C02__", 1);
             break;
 
+        case TGT_SIM816:
+            NewSymbol ("__SIM816__", 1);
+            break;
+
         case TGT_OSIC1P:
             NewSymbol ("__OSIC1P__", 1);
             break;

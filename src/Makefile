@@ -19,6 +19,7 @@ PROGS = ar65     \
         ld65     \
         od65     \
         sim65    \
+        sim816   \
         sp65
 
 .PHONY: all mostlyclean clean install zip avail unavail bin $(PROGS)

@@ -911,6 +911,8 @@ def run_cc(parts, d, cc, cpu, opts, tag, gen):
         if m: return m.encode()
     return o + (b'too many cycles' if is_long(r, o) else b'')
 
+def so_far(o): return re.split(rb'sim|Error', o)[0]           # what a program has printed before it was stopped
+
 def is_long(r, o): return r == 124 or r == 99 or b'too many cycles' in o or b'Maximum number of cycles' in o
 
 V816 = [['-O'], [], ['--fast'], ['--small'], ['-O', '--no-whole-program'], ['-O', '--zp-frame', '6'], ['--fast', '--zp-frame', '200']]
@@ -937,8 +939,8 @@ def test(gen, d, vs, strict=False):
         if o in ([], ['--turbo']) and b'Range error' in out: continue
         if out != want: bad.append(((cpu, o), out))
         # what is there of a very long program is right, but it does not end: only the slowest code may be so slow
-        if out != want and o in ([], ['--turbo']) and b'too many cycles' in out and want.startswith(out[:out.index(b'sim')]): bad.pop(); slow = True
-    if slow and bad and all(b'too many cycles' in b[1] and want.startswith(b[1][:b[1].index(b'sim')]) for b in bad): return None, 'run 99'
+        if out != want and o in ([], ['--turbo']) and b'too many cycles' in out and want.startswith(so_far(out)): bad.pop(); slow = True
+    if slow and bad and all(b'too many cycles' in b[1] and want.startswith(so_far(b[1])) for b in bad): return None, 'run 99'
     if bad and REF:
         out = run_cc(parts, d, REF, '65C02', ['-O'], 'r', gen)
         if b'too many cycles' in out and all(b'too many cycles' in b[1] for b in bad): return None, 'run 99'

@@ -1195,6 +1195,9 @@ static int Reuse (void)
             }
             if (From >= 0 && Q->Mode == AM_MEM && !Q->Vol && ByteCount (Q) >= Bytes && SamePlace (P, Q, 0)) {
                 Ins New;
+                if (From == To && To > 0 && P->X == 1 && Q->X != 1) {
+                    break;                              /* (a load with 8 bits makes the high byte 0, and what comes next may need that) */
+                }
                 if (!(Written & (1 << From))) {
                     if (From == To) {
                         P->Op = DELETED;

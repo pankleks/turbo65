@@ -2569,6 +2569,27 @@ static Node* UseInstead (Node* N, const Node* What, Node* By)
     return N;
 }
 
+static Node* Kept[10];                   /* the values that have a register of their own already, */
+static int KeptReg[10];
+static int KeptCount;
+
+static Node* NewValue (Node* N, const Stmt* S)
+/* The value after the assignment: made of what is assigned, if that is not more work. (y - 1) * 32 is y * 32 - 32, and y * 32 may be there */
+{
+    int I;
+    Node* M;
+    if (S->Op != S_ASSIGN || S->A->Size != 2 || N8_HasLoad (S->A, 0) || Contains (S->A, S->R)) {
+        return N;
+    }
+    M = Simp (UseInstead (N, N8_Reg (F, S->R), S->A));
+    for (I = 0; I < KeptCount; ++I) {
+        if (!Contains (Kept[I], S->R)) {                                /* (that one follows a moment later) */
+            M = UseInstead (M, Kept[I], N8_Reg (F, KeptReg[I]));
+        }
+    }
+    return Costs (M) <= Costs (N) + 5 ? M : N;
+}
+
 static int KeepOften (void)
 /* The best of them gets a register that always follows the one it is made of. (N8_Liveness was just called) */
 {
@@ -2651,7 +2672,7 @@ static int KeepOften (void)
                 Stmt* T = N8_NewStmt (S_ASSIGN);
                 long By;
                 T->R = R;
-                T->A = MovesBy (S, Often[Best], S->R, &By) ? Simp (N8_Node (N_ADD, 2, N8_Reg (F, R), N8_Const (By, 2))) : Often[Best];
+                T->A = MovesBy (S, Often[Best], S->R, &By) ? Simp (N8_Node (N_ADD, 2, N8_Reg (F, R), N8_Const (By, 2))) : NewValue (Often[Best], S);
                 New[N++] = T;
             }
         }
@@ -2660,6 +2681,8 @@ static int KeepOften (void)
         xfree (F->St);
         F->St = New;
     }
+    Kept[KeptCount] = Often[Best];
+    KeptReg[KeptCount++] = R;
     return 1;
 }
 
@@ -2810,6 +2833,7 @@ void N8_Optimize (Fn* Func)
     N8_Lives (F);
     SimplifyWithRanges ();
     N8_Liveness (F);
+    KeptCount = 0;
     for (I = 0; I < 10 && KeepOften (); ++I) {
         N8_Liveness (F);
     }

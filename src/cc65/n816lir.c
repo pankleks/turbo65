@@ -1199,7 +1199,8 @@ static int Reuse (void)
                         P->Sym = 0;
                         P->V = 0;
                     }
-                } else if (Free && From != To && !HAS (&In[J + 1], L_NZ)) {
+                } else if (Free && From != To && !HAS (&In[J + 1], L_NZ) &&
+                           !(P->X == 1 && (HAS (&In[J + 1], L_XW) || HAS (&In[J + 1], L_YW)))) {     /* (the other one keeps 16 bits there) */
                     New = *P;
                     New.Op = Move[From][To];
                     New.Mode = AM_NONE;
@@ -1569,6 +1570,29 @@ static int FarBranches (void)
     return Size;
 }
 
+static void ByteTests (void)
+/* LDA byte, AND #$FF only to see if it is 0: LDA of the byte before it and this one, and XBA has the flags of this one */
+{
+    int I;
+    Bits* In = Alive ();
+    for (I = 0; I + 2 < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        Ins* A = P + 1;
+        if (P->Op != I_LDA || P->M != 2 || P->Vol || (P->Mode != AM_MEM && P->Mode != AM_X && P->Mode != AM_Y) ||
+            (P->V == 0 && (P->Zp || P->Sym == 0)) || (P->Sym == 0 && P->Mode == AM_MEM) || A->M != 2 ||
+            !(A->Op == I_ZX || (A->Op == I_AND && A->Mode == AM_IMM && A->Sym == 0 && A->V == 0xFF)) ||
+            HAS (&In[I + 2], L_AL) || HAS (&In[I + 2], L_AH) || !HAS (&In[I + 2], L_NZ) || SignUsed (I + 2, 0)) {
+            continue;
+        }
+        --P->V;
+        A->Op = I_XBA;
+        A->Mode = AM_NONE;
+        A->Sym = 0;
+        A->V = 0;
+    }
+    xfree (In);
+}
+
 int N8_Finalize (Fn* Func, int Quick)
 {
     int N;
@@ -1595,9 +1619,9 @@ int N8_Finalize (Fn* Func, int Quick)
     }
     Carry ();
     Modes ();
-    if (Facts ()) {
-        Jumps ();
-    }
+    Facts ();
+    ByteTests ();
+    Jumps ();
     F->EntryM = EntryM;
     F->EntryX = EntryX;
     return FarBranches ();

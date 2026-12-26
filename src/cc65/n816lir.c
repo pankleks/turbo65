@@ -737,6 +737,12 @@ static void ToIndex (long* R, unsigned char* High0, long V, int H0, int W)
     *High0 = W == 1 || H0 || (V >= 0 && V <= 0xFF);
 }
 
+static long Step (long V, long By)
+/* The value after INX and so on, where the size of the register does not matter */
+{
+    return V >= 0 && V + By >= 0 && V + By <= 0xFF && V <= 0xFF ? V + By : -1;
+}
+
 static void Learn (const Ins* P, Known* K)
 /* From what is known before the instruction to what is known behind it */
 {
@@ -821,11 +827,11 @@ static void Learn (const Ins* P, Known* K)
             K->Flags = 0;
             break;
         case I_INX: case I_DEX:
-            ToIndex (&K->X, &K->XH0, -1, 0, P->X);
+            ToIndex (&K->X, &K->XH0, Step (K->X, P->Op == I_INX ? 1 : -1), 0, P->X);
             K->Flags = 0;
             break;
         case I_INY: case I_DEY:
-            ToIndex (&K->Y, &K->YH0, -1, 0, P->X);
+            ToIndex (&K->Y, &K->YH0, Step (K->Y, P->Op == I_INY ? 1 : -1), 0, P->X);
             K->Flags = 0;
             break;
         case I_CMP:
@@ -1058,6 +1064,10 @@ static int FactsOf (int Loads)
                         continue;
                     }
                 }
+                if (Round == 1 && P->Mode == AM_INDY && K.Y == 0) {
+                    P->Mode = AM_IND;
+                    Any = 1;
+                }
                 if (IsBranch (P) && Round == 0) {
                     Known T = K;
                     if (P->Op == I_BEQ) {
@@ -1086,6 +1096,141 @@ static int Facts (void)
 {
     int Any = FactsOf (0);
     return FactsOf (1) | Any;
+}
+
+/*****************************************************************************/
+/*                    values that a register has had in memory                */
+/*****************************************************************************/
+
+#define IN_A            1
+#define IN_X            2
+#define IN_Y            4
+
+static int Touches (const Ins* P, int Write)
+/* The registers that the instruction changes (or reads or changes) */
+{
+    int R = 0;
+    int InMem = P->Mode != AM_NONE && P->Mode != AM_ACC && P->Mode != AM_IMM;
+    switch (P->Op) {
+        case I_LDA: case I_TDC:         R = IN_A; break;
+        case I_ZX: case I_ADC: case I_SBC: case I_AND: case I_ORA: case I_EOR: case I_XBA: R = IN_A; break;
+        case I_INC: case I_DEC: case I_ASL: case I_LSR: case I_ROL: case I_ROR: R = InMem ? 0 : IN_A; break;
+        case I_STA: case I_CMP: case I_BIT: case I_TSB: case I_TRB: R = Write ? 0 : IN_A; break;
+        case I_LDX: case I_INX: case I_DEX: R = IN_X; break;
+        case I_LDY: case I_INY: case I_DEY: R = IN_Y; break;
+        case I_STX: case I_CPX:         R = Write ? 0 : IN_X; break;
+        case I_STY: case I_CPY:         R = Write ? 0 : IN_Y; break;
+        case I_TAX:                     R = IN_X | (Write ? 0 : IN_A); break;
+        case I_TAY:                     R = IN_Y | (Write ? 0 : IN_A); break;
+        case I_TXA:                     R = IN_A | (Write ? 0 : IN_X); break;
+        case I_TYA:                     R = IN_A | (Write ? 0 : IN_Y); break;
+        case I_TXY:                     R = IN_Y | (Write ? 0 : IN_X); break;
+        case I_TYX:                     R = IN_X | (Write ? 0 : IN_Y); break;
+        case I_STZ: case I_CLC: case I_SEC: case I_REP: case I_SEP: break;
+        default:
+            if (!IsBranch (P)) {
+                return IN_A | IN_X | IN_Y;
+            }
+    }
+    if (!Write) {
+        R |= P->Mode == AM_X ? IN_X : P->Mode == AM_Y || P->Mode == AM_INDY ? IN_Y : 0;
+    }
+    return R;
+}
+
+static int SamePlace (const Ins* A, const Ins* B, int Near)
+/* Do they name the same byte (Near: or could one of them touch the other's)? Both are AM_MEM */
+{
+    int NA = BitOf (A, 0), NB = BitOf (B, 0);
+    if (NA >= 0 && NB >= 0) {
+        return Near ? NA - NB < 2 && NB - NA < 2 : NA == NB;
+    }
+    if (A->Sym == 0 || B->Sym == 0) {
+        return Near && NA < 0 && NB < 0;
+    }
+    return strcmp (A->Sym, B->Sym) == 0 && (Near ? A->V - B->V < 2 && B->V - A->V < 2 : A->V == B->V);
+}
+
+static int ByteCount (const Ins* P)
+/* that the load or store moves, 0: any */
+{
+    int S = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_STX || P->Op == I_STY ? P->X : P->LowOnly ? 1 : P->M;
+    return S;
+}
+
+static int Reuse (void)
+/* A load of what a register still holds, or has held while the other register was free: from register to register */
+{
+    static const iop_t Move[3][3] = {           /* from, to */
+        { I_LABEL, I_TAX, I_TAY }, { I_TXA, I_LABEL, I_TXY }, { I_TYA, I_TYX, I_LABEL }
+    };
+    int I, J, Any = 0;
+    Bits* In = Alive ();
+    for (I = 1; I < F->ICount; ++I) {
+        Ins* P = &F->I[I];
+        int To = P->Op == I_LDA ? 0 : P->Op == I_LDX ? 1 : P->Op == I_LDY ? 2 : -1;
+        int Written = 0, Free = To > 0;
+        int Bytes, Reg;
+        if (To < 0 || P->Mode != AM_MEM || P->Vol || P->Sym == 0 || HAS (&In[I + 1], L_NZ)) {
+            continue;
+        }
+        Bytes = ByteCount (P);
+        Reg = To == 1 ? L_X : L_Y;
+        for (J = I - 1; Bytes && J >= 0 && I - J < 40; --J) {
+            const Ins* Q = &F->I[J];
+            int InMem = Q->Mode != AM_NONE && Q->Mode != AM_ACC && Q->Mode != AM_IMM;
+            int From = Q->Op == I_LDA || Q->Op == I_STA ? 0 : Q->Op == I_LDX || Q->Op == I_STX ? 1 : Q->Op == I_LDY || Q->Op == I_STY ? 2 : -1;
+            if (Q->Op == I_LABEL || IsEnd (Q) || Q->Op == I_JSR || Q->Op == I_ASM || Q->Op == I_ADDR || Q->Op == I_MVN) {
+                break;
+            }
+            if (HAS (&In[J + 1], Reg)) {
+                Free = 0;
+            }
+            if (From >= 0 && Q->Mode == AM_MEM && !Q->Vol && ByteCount (Q) >= Bytes && SamePlace (P, Q, 0)) {
+                Ins New;
+                if (!(Written & (1 << From))) {
+                    if (From == To) {
+                        P->Op = DELETED;
+                    } else {
+                        P->Op = Move[From][To];
+                        P->Mode = AM_NONE;
+                        P->Sym = 0;
+                        P->V = 0;
+                    }
+                } else if (Free && From != To && !HAS (&In[J + 1], L_NZ)) {
+                    New = *P;
+                    New.Op = Move[From][To];
+                    New.Mode = AM_NONE;
+                    New.Sym = 0;
+                    New.V = 0;
+                    P->Op = DELETED;
+                    Insert (J + 1, New);
+                    Compact ();
+                } else {
+                    break;
+                }
+                Any = 1;
+                xfree (In);
+                In = Alive ();
+                break;
+            }
+            if (InMem && (Q->Op == I_STA || Q->Op == I_STX || Q->Op == I_STY || Q->Op == I_STZ || Q->Op == I_INC || Q->Op == I_DEC ||
+                          Q->Op == I_TSB || Q->Op == I_TRB || (Q->Op >= I_ASL && Q->Op <= I_ROR)) &&
+                (Q->Mode == AM_MEM ? SamePlace (P, Q, 1) : BitOf (P, 0) < 0)) {
+                break;
+            }
+            Written |= Touches (Q, 1);
+            if (Touches (Q, 0) & (1 << To)) {
+                Free = 0;
+            }
+            if (!Free && Written == (IN_A | IN_X | IN_Y)) {
+                break;
+            }
+        }
+    }
+    xfree (In);
+    Compact ();
+    return Any;
 }
 
 /*****************************************************************************/
@@ -1432,6 +1577,9 @@ int N8_Finalize (Fn* Func, int Quick)
     }
     Jumps ();
     Dead ();
+    if (!Quick && Reuse ()) {
+        Dead ();
+    }
     if (Facts ()) {
         Jumps ();
         Dead ();
@@ -1441,7 +1589,9 @@ int N8_Finalize (Fn* Func, int Quick)
     }
     Carry ();
     Modes ();
-    Facts ();
+    if (Facts ()) {
+        Jumps ();
+    }
     F->EntryM = EntryM;
     F->EntryX = EntryX;
     return FarBranches ();

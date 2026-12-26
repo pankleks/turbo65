@@ -2392,7 +2392,9 @@ static void CondCompare (nop_t Op, Node* A, Node* B, int L)
             Flags = 0;
             return;
         }
-        if (Byte (A) && Byte (B)) {
+        if ((Byte (A) && Byte (B)) || (Byte (A) && IsByteValue (B)) || (Byte (B) && IsByteValue (A))) {
+            A = N8_Simplify (N8_Lo (A, 1));
+            B = N8_Simplify (N8_Lo (B, 1));
             if (!Kind (B, 1) && Kind (A, 1)) {
                 Node* T = A;
                 A = B;

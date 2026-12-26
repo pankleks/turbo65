@@ -885,6 +885,11 @@ static void Learn (const Ins* P, Known* K)
             K->A = K->X = K->Y = -1;
             break;
     }
+    if (P->X == 1) {                    /* 8 bits: the high byte of the other register is gone as well */
+        K->XH0 = K->YH0 = 1;
+        K->X = K->X >= 0 ? K->X & 0xFF : -1;
+        K->Y = K->Y >= 0 ? K->Y & 0xFF : -1;
+    }
 }
 
 static void Equal (Known* K)

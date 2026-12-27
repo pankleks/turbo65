@@ -289,6 +289,12 @@ int main (void) { return f1 (1) + f2 (2) + f3 (3); }
     check('object files with another --zp-frame', pair([], ['--zp-frame', '4']) == '__N8_')
     check('object files with other program information', pair([], ['--program-info', 'x.d']) == '__N8_')
 
+    # the zero page of the PC Engine is at $2000 for a pointer
+    put('pce.c', 'int g (int* p) { static int n; *p += 1; return ++n > 5 ? g (p + 1) : *p; }\nint v;\nint h (int a, int b) { return g (&a) + a + b; }\nint main (void) { return v = h (v, 3) + h (4, v); }\n')
+    pce = [tool('cc65'), '-t', 'pce', '--turbo', '-O', '-o', 'pce.s']
+    r = run([*pce, '--program-info-out', 'pce.inf', 'pce.c'], w)[0] or run([*pce, '--program-info', os.path.join(ROOT, 'asminc', 'library.info'), '--program-info', 'pce.inf', 'pce.c'], w)[0]
+    check('an address in the zero page of the PC Engine', r == 0 and '#<(zframe+8192)' in open(os.path.join(w, 'pce.s')).read())
+
     # each variable is in the segment that #pragma bss-name gave where it is declared
     r, o, e = run([tool('cc65'), '-t', 'none', '--cpu', '65816', '-O', '-o', 'segments.s', os.path.join(HERE, 'segments.c')], w)
     seg = ''; n = 0

@@ -36,6 +36,7 @@
 
 /* common */
 #include "check.h"
+#include "cpu.h"
 #include "xmalloc.h"
 
 /* cc65 */
@@ -2048,10 +2049,12 @@ void N8_Print (const Fn* Fu, FILE* Out)
             continue;
         }
         if (P->Sym) {
-            if (P->V && ((P->Mode == AM_IMM && P->L == 0) || (P->V < 0 && P->Mode != AM_MEM && P->Mode != AM_INDY && P->Mode != AM_IND))) {
-                sprintf (Opnd, ".loword(%.500s%+ld)", P->Sym, (long) P->V);    /* (it may be below 0) */
-            } else if (P->V) {
-                sprintf (Opnd, "%.500s%+ld", P->Sym, (long) P->V);
+            /* (the zero page of the HuC6280 is at $2000 for a pointer) */
+            long V = (long) P->V + (CPU == CPU_HUC6280 && (P->Mode == AM_IMM || P->Mode == AM_Y) && strcmp (P->Sym, "zframe") == 0 ? 0x2000 : 0);
+            if (V && ((P->Mode == AM_IMM && P->L == 0) || (V < 0 && P->Mode != AM_MEM && P->Mode != AM_INDY && P->Mode != AM_IND))) {
+                sprintf (Opnd, ".loword(%.500s%+ld)", P->Sym, V);       /* (it may be below 0) */
+            } else if (V) {
+                sprintf (Opnd, "%.500s%+ld", P->Sym, V);
             } else {
                 sprintf (Opnd, "%.500s", P->Sym);
             }

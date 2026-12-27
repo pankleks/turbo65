@@ -1435,9 +1435,9 @@ static int IsEasy (const Node* T)
 }
 
 static int IsSafe (const Node* T)
-/* Can it come to A while the carry stays? */
+/* Can it come to A while the carry stays? (What a register holds now may be gone when it is this byte's turn) */
 {
-    if (Holds (REG_A, T) || Holds (REG_X, T) || Holds (REG_Y, T) || IsEasy (T)) {
+    if (IsEasy (T)) {
         return 1;
     }
     switch (T->Op) {
@@ -3414,7 +3414,7 @@ static void LoadAX (Node* N, int Size)
         return;
     }
     EvalA (L[1]);
-    if (Holds (REG_X, L[0]) || !(IsSafe (L[0]) || L[0]->Op == N_VREG)) {
+    if (Holds (REG_X, L[0]) || !(IsSafe (L[0]) || Holds (REG_Y, L[0]))) {
         /* X is needed for the low byte */
         int T = TempByte ();
         EvalA (L[0]);

@@ -341,6 +341,11 @@ static int CrossJump (void)
         memset (&L, 0, sizeof (L));
         L.Op = I_LABEL;
         L.L = N8_NewLabel ();
+        for (K = 1; K <= BN; ++K) {                     /* (what is left must be right for both ways) */
+            Ins* Left = &F->I[BJ - K];
+            int C0 = F->I[BI - K].C0;
+            Left->C0 = Left->Op == I_JSR ? Left->C0 || C0 : Left->C0 && C0;
+        }
         for (K = BI - BN; K <= BI; ++K) {
             F->I[K].Op = DELETED;
         }
@@ -1162,7 +1167,9 @@ static int FactsOf (int Loads)
                     int Imm = P->Mode == AM_IMM && P->Sym == 0;
                     int NeedNZ = HAS (&In[I + 1], L_NZ), Same = 0;
                     int64_t V = P->V & (P->M == 1 ? 0xFF : 0xFFFF);
-                    int Good = K.C == 0 && (K.Flags == 2 || (K.Flags == 1 && (P->M == 1 || !NeedNZ || !SignUsed (I + 1, 0))));
+                    /* The flags are there: from as many bits, or Z is the same as the high byte is 0, and no one asks for N */
+                    int Good = K.C == 0 && K.Flags && (K.Flags == P->M ||
+                               ((P->M == 0 || K.AH0) && (!NeedNZ || (P->M == 0 && K.Flags == 2) || !SignUsed (I + 1, 0))));
                     switch (P->Op) {
                         case I_ZX:
                             Same = K.AH0 && (Good || !NeedNZ);

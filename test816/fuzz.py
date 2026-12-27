@@ -1125,6 +1125,7 @@ def test(gen, d, vs, strict=False):
         # endless, or a long program? The other code generator tells it
         if SLOW and not (REF and bad) and b'too many cycles' in run_cc(parts, d, ROOT, '65C02', ['-O'], 'plain', gen, 2): return None, 'run 99'
         if slow and not bad: bad.append((vs[0], b'endless'))
+        elif SLOW: bad = [b for b in bad if run_cc(parts, d, ROOT, *b[0], 'long', gen, 8) != want]
     if bad and REF:
         out = run_cc(parts, d, REF, '65C02', ['-O'], 'r', gen)
         if b'too many cycles' in out and all(b'too many cycles' in b[1] for b in bad): return None, 'run 99'

@@ -143,7 +143,7 @@ For the 65816:
 - 400 of the random programs with a compiler built with gcc's address and undefined-behaviour checks: no memory error and no wrong result. The few constants that were shifted or multiplied beyond a signed number are repaired. (The check for null pointers given to `memcpy` with a length of 0 was off.)
 - Twelve complete programs (eleven games and a demo), compiled with it and run in an emulator. They are not part of this repository.
 
-`make test816` runs cc65's tests, 300 random programs and a small program for each error that was found so far.
+`make test816` does this for all three CPUs: cc65's tests, 400 random programs and a small program for each error that was found so far.
 
 For the 6502 and 65C02 with `--turbo`:
 

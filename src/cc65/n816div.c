@@ -214,12 +214,16 @@ int N8_Paired (const Fn* F, int I)
     return M->Op == (N->Op == N_DIV ? N_MOD : N_UMOD) && M->Size == N->Size && N8_SameTree (N->A, M->A) && N8_SameTree (N->B, M->B);
 }
 
-static Node* Shorter (Node* N, int Pair)
+static Node* Shorter (const Node* Tree, int Pair)
+/* A new tree: several statements may have the same one (n816unr.c), and the ranges are those of this place */
 {
     int64_t AMin, AMax, BMin, BMax;
-    if (N == 0) {
+    Node* N;
+    if (Tree == 0) {
         return 0;
     }
+    N = xmalloc (sizeof (Node));
+    *N = *Tree;
     N->A = Shorter (N->A, 0);
     N->B = Shorter (N->B, 0);
     if (N->Size != 2 || (N->Op != N_MUL && N->Op != N_UDIV && N->Op != N_UMOD) || !N8_IsRoutine (F, N) || IS_SMALL (F)) {

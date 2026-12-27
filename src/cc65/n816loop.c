@@ -332,7 +332,7 @@ static void Split (int R)
     for (I = 0; I < F->StCount; ++I) {
         Stmt* S = F->St[I];
         if (Inside (I)) {
-            if (I == First && I > 0 && !EndsWay (F->St[I - 1]) && LiveAt (I, R)) {
+            if (I == First && (I == 0 || !EndsWay (F->St[I - 1])) && LiveAt (I, R)) {
                 Out[N++] = CopyTo (New, R);
             }
             S->A = N8_Replace (S->A, R, N8_Reg (F, New));
@@ -572,6 +572,12 @@ static void Unite (void)
         A->Min = A->Min < B->Min ? A->Min : B->Min;
         A->Max = A->Max > B->Max ? A->Max : B->Max;
         A->Narrow = A->Narrow && B->Narrow && A->Uns == B->Uns;
+        if (A->Least < A->Most && B->Least < B->Most) {
+            A->Least = A->Least < B->Least ? A->Least : B->Least;
+            A->Most = A->Most > B->Most ? A->Most : B->Most;
+        } else {
+            A->Least = A->Most = 0;
+        }
         A->Phi |= B->Phi;
         A->Ptr &= B->Ptr;
         Everywhere (S->A->R, S->R);
@@ -596,26 +602,23 @@ static int UsesIn (int R, int From, int To)
 }
 
 static int64_t StepBy (const Stmt* S, int R)
-/* r = r + a constant (also of a char)? Returns it, 0: no */
+/* r = r + a constant? Or r = (char) (r + a constant), then S->A is the N_EXT of a byte. Returns the constant, 0: no */
 {
     const Node* N = S->A;
+    const Node* A;
+    int Byte = N && N->Op == N_EXT && N->A->Size == 1;
     if (S->Op != S_ASSIGN || S->R != R) {
         return 0;
     }
-    while (N->Op == N_EXT || N->Op == N_LO) {
+    while (Byte && (N->Op == N_EXT || N->Op == N_LO)) {
         N = N->A;
     }
     if (N->Op != N_ADD || N->B->Op != N_CONST) {
         return 0;
     }
-    {
-        const Node* A = N->A;
-        int64_t V = N != S->A ? (int64_t) (signed char) N->B->V : (int64_t) (short) N->B->V;
-        while (A->Op == N_LO || A->Op == N_EXT) {
-            A = A->A;
-        }
-        return A->Op == N_VREG && A->R == R ? V : 0;
+    for (A = N->A; Byte && (A->Op == N_LO || A->Op == N_EXT); A = A->A) {
     }
+    return A->Op != N_VREG || A->R != R ? 0 : Byte ? (signed char) N->B->V : (short) N->B->V;
 }
 
 static void PostSteps (void)
@@ -702,7 +705,7 @@ static void CountDown (void)
         Stmt* Step = 0;
         const Node* C = B->A;
         int V, Bad = 0;
-        int64_t By = 0;
+        int64_t By = 0, From = 0, To = 32767;           /* v can be From to To */
         if (B->Op != S_BRANCH || !B->Sense || (C->Op != N_ULT && C->Op != N_LT && C->Op != N_NE) || C->A->Op != N_VREG || C->A->Size != 2 ||
             (C->B->Op != N_CONST && C->B->Op != N_VREG)) {
             continue;
@@ -738,9 +741,13 @@ static void CountDown (void)
         if (Bad) {
             continue;
         }
+        if (Step->A->Op == N_EXT) {
+            From = Step->A->Uns ? 0 : -128;
+            To = Step->A->Uns ? 255 : 127;
+        }
         if (C->B->Op == N_CONST) {
             int64_t Count = C->B->V - Init->A->V;
-            if (Count <= 0 || C->B->V > 0x7FFF || Count % By) {
+            if (Count <= 0 || Init->A->V < From || C->B->V > To || Count % By) {
                 continue;
             }
             Init->A = N8_Const (Count / By, 2);
@@ -748,7 +755,8 @@ static void CountDown (void)
         } else {
             const Stmt* J1 = F->St[First - 1];          /* the way in must lead to the test */
             const VReg* N = &F->V[C->B->R];
-            if (Init->A->V != 0 || By != 1 || C->Op == N_LT || First == 0 || J1->Op != S_JUMP || F->V[C->B->R].Size != 2) {
+            if (Init->A->V != 0 || By != 1 || C->Op == N_LT || First == 0 || J1->Op != S_JUMP || F->V[C->B->R].Size != 2 ||
+                (Step->A->Op == N_EXT && (N->Min < 0 || N->Max > To))) {
                 continue;
             }
             for (I = LabelAt[J1->L & 0xFFFF]; I < Last && F->St[I]->Op == S_LABEL; ++I) {
@@ -766,6 +774,7 @@ static void CountDown (void)
             F->V[V].Min = 0;
         }
         F->V[V].Narrow = 0;
+        F->V[V].Least = F->V[V].Most = 0;
         Step->A = N8_Node (N_ADD, 2, N8_Reg (F, V), N8_Const (0xFFFF, 2));
         B->A = N8_Node (N_NE, 2, N8_Reg (F, V), N8_Const (0, 2));
     }
@@ -800,7 +809,7 @@ static void CountToZero (void)
                                                     N8_Const (-K & 0xFFFF, 2)));
             }
         }
-        C->B->V = 0;
+        B->A = N8_Node (C->Op, 2, C->A, N8_Const (0, 2));
         F->V[V].Min = -32768;
         F->V[V].Max = 32767;
         F->V[V].Narrow = 0;

@@ -65,10 +65,10 @@ long asl_l (long l, unsigned count)
 {
     while (1) {
         if (count >= CHAR_BIT * sizeof (l)) {
-            l <<= (CHAR_BIT * sizeof (l) - 1);
+            l = (long) ((unsigned long) l << (CHAR_BIT * sizeof (l) - 1));
             count -= (CHAR_BIT * sizeof (l) - 1);
         } else {
-            l <<= count;
+            l = (long) ((unsigned long) l << count);
             break;
         }
     }

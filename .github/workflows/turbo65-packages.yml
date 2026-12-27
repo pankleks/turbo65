@@ -1,0 +1,108 @@
+# Packages to download, for Linux, Windows and macOS. Each is tested on its own system. A tag turbo65-* also makes a (pre)release of them.
+name: Turbo65 packages
+on:
+  push:
+    tags: ["turbo65-*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Libraries, Linux and Windows
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+      - uses: actions/checkout@v4
+      - name: Tools for Linux (static) and libraries
+        run: |
+          make -j4 bin QUIET=1 LDFLAGS=-static
+          make -j4 lib QUIET=1
+      - name: Files that all packages have
+        run: |
+          mkdir common
+          cp -r LICENSE README.md README-cc65.md CHANGES-TURBO65.md doc include asminc cfg samples lib target common/
+          tar czf common.tgz common
+          mkdir linux; cp bin/* linux/; tar czf linux.tgz linux
+      - name: Tools for Windows
+        run: |
+          make -C src clean QUIET=1
+          make -j4 bin QUIET=1 CROSS_COMPILE=x86_64-w64-mingw32- LDFLAGS=-static
+          mkdir windows; cp bin/*.exe windows/; tar czf windows.tgz windows
+      - uses: actions/upload-artifact@v4
+        with: { name: parts, path: "*.tgz", retention-days: 5 }
+
+  macos:
+    name: macOS tools (Intel and Apple)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          make -j4 bin QUIET=1 USER_CFLAGS="-arch arm64 -arch x86_64 -mmacosx-version-min=11.0" LDFLAGS="-arch arm64 -arch x86_64 -mmacosx-version-min=11.0"
+          mkdir macos; cp bin/* macos/; lipo -info macos/cc65; tar czf macos.tgz macos
+      - uses: actions/upload-artifact@v4
+        with: { name: parts-macos, path: macos.tgz, retention-days: 5 }
+
+  package:
+    name: Test on ${{ matrix.system }}
+    needs: [build, macos]
+    strategy:
+      matrix:
+        include:
+          - { system: linux, os: ubuntu-latest }
+          - { system: windows, os: windows-latest }
+          - { system: macos, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: { path: source }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "parts*", merge-multiple: true }
+      - name: Make the package
+        run: |
+          tar xzf common.tgz; tar xzf ${{ matrix.system }}.tgz
+          mv common turbo65; mv ${{ matrix.system }} turbo65/bin
+          mkdir packages
+          if [ ${{ matrix.system }} = windows ]; then 7z a -bso0 packages/turbo65-windows-x64.zip turbo65
+          elif [ ${{ matrix.system }} = macos ]; then tar czf packages/turbo65-macos.tar.gz turbo65
+          else tar czf packages/turbo65-linux-x64.tar.gz turbo65; fi
+          rm -rf turbo65; mkdir "un packed"; cd "un packed"
+          case ${{ matrix.system }} in windows) 7z x -bso0 ../packages/*.zip;; *) tar xzf ../packages/*;; esac
+      - name: Test it
+        run: bash source/.github/checks/package.sh "un packed/turbo65" source packages/${{ matrix.system }}.sum
+      - uses: actions/upload-artifact@v4
+        with: { name: "package-${{ matrix.system }}", path: packages, retention-days: 5 }
+
+  release:
+    name: The same code everywhere, release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "package-*", merge-multiple: true }
+      - name: All systems must make the same code
+        run: |
+          head *.sum; cmp linux.sum windows.sum; cmp linux.sum macos.sum
+          rm *.sum; sha256sum turbo65-* > SHA256SUMS; cat SHA256SUMS; ls -la
+      - if: startsWith(github.ref, 'refs/tags/')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cat > notes.md <<'END'
+          The first packages of Turbo65, a C compiler for the 6502, 65C02 and 65816, based on [cc65](https://github.com/cc65/cc65). It is a preview: read "What works and what does not" in the [README](https://github.com/pankleks/turbo65#what-works-and-what-does-not).
+
+          Unpack the file for your system and start `turbo65/bin/cl65`; it finds its libraries by itself. If `CC65_HOME` is set for another cc65, unset it.
+
+          - **Windows:** 64 bits. The programs are not signed, so Windows may warn about them.
+          - **macOS 11 or newer**, Intel and Apple processors. The programs are not signed; if macOS blocks them: `xattr -dr com.apple.quarantine turbo65`
+          - **Linux:** x86-64, needs no other packages.
+
+          Each package was tested on its own system: small programs run in the simulators, and more than 500 test files give the same code on all three.
+          END
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Turbo65 0.1 preview" --notes-file notes.md turbo65-* SHA256SUMS

@@ -312,7 +312,7 @@ SEEDS = [20101168]                      # random programs that showed a fault
 EXIT = {'fp1': 43, 'st1': 1, 'reg': 255}          # (reg: sim816 fills the memory with $FF)
 PRINTS = {'cbm': b'434\n', 'l32': b'24\n', 'irq1': b'', 'irq2': b'', 'irq3': b'78\n', 'asmtab': b'78 3002\n', 'names': b'7 7 0\n3 9 300 18 7 0\n200 77 22317\n', 'sj6': b'-697430002\n'}      # (the others: what the code for the 65C02 prints)
 ONLY816 = {'irq3'}                       # programs with assembly code for the 65816
-WATCH = {'post': ('x', 'r1 w1'), 'vol2': ('v', 'r2'), 'wide': ('a', 'r2'), 'mul': ('x', 'r2'), 'reg': (0xD000, 'r2')}  # the accesses to a volatile variable
+WATCH = {'post': ('x', 'r1 w1'), 'vol2': ('v', 'r2'), 'wide': ('a', 'r2'), 'mul': ('x', 'r2'), 'reg': (0xD000, 'r2'), 'io': (0xB001, 'w1')}  # the accesses to a volatile variable
 
 def fault_one(name, label, opts, want):
     """label 65C02: the old code generator, which tells what is right"""
@@ -336,7 +336,7 @@ def fault_one(name, label, opts, want):
         seen = ' '.join(l.split()[0] + l.split()[2] for l in text(e).decode().split('\n') if l)
         if byte: seen = seen.replace('r1 r1', 'r2')
         # (the first ones are those of the start-up code)
-        if not seen.endswith(WATCH[name][1]) or seen.count('r') != 1: return 'accesses: ' + seen
+        if not seen.endswith(WATCH[name][1]) or seen.count('r') != WATCH[name][1].count('r'): return 'accesses: ' + seen
     return ''
 
 def faults(a):

@@ -871,9 +871,11 @@ static Opnd Get (Node* N, int Need)
 }
 
 static int MOf (const Node* N, int Need)
-/* The size an access must have: a volatile object exactly its own */
+/* The size an access must have: a volatile object exactly its own, and a byte at a fixed address: it may be a register of the
+** hardware, and the one behind it too
+*/
 {
-    return N->Op == N_LOAD && N->Vol ? N->Size : Need == 1 ? 0 : 2;
+    return N->Op == N_LOAD && (N->Vol || (N->Size == 1 && N->A->Op == N_CONST)) ? N->Size : Need == 1 ? 0 : 2;
 }
 
 /*****************************************************************************/

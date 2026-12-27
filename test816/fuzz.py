@@ -23,7 +23,8 @@ Programs from seed 20000000 on also have
 - an interrupt after each 1 to N instructions that calls functions of the program;
 - 2 to 4 files.
 Programs from seed 30000000 on (some of them with what those from 10000000 on have) also have
-- functions that begin with a loop, which changes a parameter; the same expression several times;
+- functions that begin with a loop, which changes a parameter, or with a test of the last one, and calls behind a comparison of the
+  argument; the same expression several times;
 - counters of a char beside limits of 16 bits, steps like v = (unsigned char) v + 3 of an int;
 - a value that is stored, cut to a byte and tested; two ways that end with nearly the same code;
 - loops of two or three rounds with a return before the next division;
@@ -616,6 +617,13 @@ class Gen:
             if v is not None: s.ro.pop()
             return b
         def use(e): l = s.lval(1, None, True); return S('=', [l, e]) if l else S('text', x=';')
+        if r.random() < .2:                     # a call with the value that was just compared
+            f = [f for f in s.fns if f.params and not f.arrays and (not f.static or f.part == s.part) and (f.pure or not s.pure)]
+            if not f: return []
+            f = r.choice([g for g in f if g.params[-1][1] in 'iu'] * 3 + f); x = var(r.choice(s.locs)[0]) if s.locs and r.random() < .8 else s.lval(0, 'small')
+            k = s.call(f, 0); k.k[-1] = copy.deepcopy(x)
+            test = N(r.choice(['!=', '!=', '==', '<', '>=']), 'i', x, num(r.choice([0, 1, 5, 6, 100, 256])))
+            return [S('if', [test], [[s.assign_call(k) if f.ret else S('expr', [k])]])]
         if q < .3 and loops < 2:                # a counter, its limit and its step have different types
             v = s.newloc(r.choice(['uc', 'uc', 'sc', 'i', 'u'])); w = s.newloc('u'); t = s.ltypes[v]; most = r.choice([20, 40, 300 if loops == 0 and depth < 3 else 30])
             lim = r.choice([num(r.choice([0, 1, 5, 100, 127, 128, 129, 200, 254, 255, 256, 257, 300, 1000]), r.choice(['i', 'i', 'u'])), N('&', 'u', N('cast', 'u', s.expr(1)), num(r.choice([7, 63, 511])))])
@@ -725,6 +733,10 @@ class Gen:
         s.decl = []; s.pdecl = []; s.ptrs = []; s.sptrs = []; s.loop = []; s.canbreak = False
         f.arr = None; s.canret = f.ret or 'void'; s.pool = []; s.ro = []; s.forced = set()
         init = []; lead = [s.firstloop()] if s.more and s.locs and r.random() < .5 else []
+        if s.more and not lead and f.params and r.random() < .5:                # .. with a test of its last parameter
+            v = N('var', f.params[-1][1], x=f.params[-1][0]); c = r.random()
+            test = v if c < .4 else N('!', 'i', v) if c < .7 else N(r.choice(['<', '>=', '==']), 'i', v, N('const', 'i', x=0))
+            lead = [S('if', [test], [s.stmts(r.randint(1, 2), 1, 1) for _ in range(r.randint(1, 2))])]
         s.pool = []
         for j in range(r.randint(1, 5)):
             t = r.choice(TYPES); v = s.newloc(t)

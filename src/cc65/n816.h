@@ -126,6 +126,7 @@ struct Sym8 {
     unsigned char   Alone;              /* a static number or pointer whose address no one uses: no store through a pointer changes it */
     unsigned char   Taken;              /* its address is used for more than a direct access */
     unsigned char   Open;               /* it may be longer than Size: a struct whose last member is an array [] */
+    unsigned char   Static;             /* frame: with #pragma static-locals: never on the C stack */
     unsigned char   Active;             /* n816rec.c: its block has begun and not ended */
     unsigned char   OnStack;            /* frame: on the C stack, else in memory of its own (Loc) */
     int             Loc;                /* frame: its place, -1: not needed */
@@ -270,7 +271,6 @@ struct Fn {
     const char*     Name;               /* without the underscore */
     ROp*            Ops;
     int             OpCount, OpMax;
-    int             StaticLocals;
     int             ParamSize;          /* bytes of all parameters, as cc65 pushes them */
     int             LastSize;           /* bytes of the parameter in the registers */
     int             RetSize, RetUns;

@@ -933,7 +933,7 @@ static int SaveAtCalls (int Every)
     int* Var;
     Stmt** Out;
     EveryCall = Every;
-    if (Every ? F->Rec == REC_ANYTIME : F->Rec == REC_NO || F->StaticLocals) {
+    if (Every ? F->Rec == REC_ANYTIME : F->Rec == REC_NO) {
         return 0;
     }
     if (F->StCount > 3000) {

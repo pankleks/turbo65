@@ -156,7 +156,6 @@ void N8_BeginFunc (SymEntry* Func, FuncDesc* D)
     F->IsMain = strcmp (Func->Name, "main") == 0;
     F->IsStatic = (Func->Flags & SC_STORAGEMASK) == SC_STATIC;
     F->ParamSize = D->ParamSize;
-    F->StaticLocals = IS_Get (&StaticLocals);
     F->RetLab = F_GetRetLab (CurrentFunc);
     if (!IsTypeVoid (Ret)) {
         F->RetSize = SizeOfFlags (CG_TypeOf (Ret));
@@ -178,11 +177,13 @@ void N8_BeginFunc (SymEntry* Func, FuncDesc* D)
         }
         N8_Local (P->V.Offs, Size);
         F->Locals->Param = 1;
+        F->Locals->Static = 0;
         F->Locals->Uns = Size == 1 && IsClassInt (P->Type) && IsSignUnsigned (P->Type);
     }
     if (F->Variadic) {
         N8_Local (0, 1);                /* __argsize__ */
         F->Locals->Param = 1;
+        F->Locals->Static = 0;
     }
 }
 
@@ -282,6 +283,7 @@ void N8_Local (int Offs, unsigned Size)
     S->Size = Size;
     S->Off = Offs;
     S->Frame = 1;
+    S->Static = IS_Get (&StaticLocals);
     S->Loc = -1;
     S->Next = F->Locals;
     F->Locals = S;

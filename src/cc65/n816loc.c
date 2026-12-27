@@ -452,7 +452,7 @@ static int InSlot (const Sym8* S)
 
 static int OnStackOnly (const VReg* V)
 {
-    if (F->StaticLocals || V->Static) {
+    if (V->Static) {
         return 0;                       /* the user says it */
     }
     return V->IsTwin == TWIN_STACK || F->Rec == REC_ANYTIME || (V->Cross & CROSS_REENTER) != 0;
@@ -567,7 +567,7 @@ void N8_Places (Fn* Func)
     int I, N = 0;
     int* List;
     Sym8* S;
-    int StackVars = 0, AUsed = 0, ZFirst, ZTop, ATop, OwnFirst;
+    int StackVars = 0, Memory = 0, AUsed = 0, ZFirst, ZTop, ATop, OwnFirst;
     int ParamStack;                     /* the parameters' distance from the function's own part of the stack */
     int RegFirst = 0, Far = 0;
 
@@ -604,36 +604,34 @@ void N8_Places (Fn* Func)
             S->Loc = -2;                /* where the caller put it: N8_Places' end */
             continue;
         }
-        S->OnStack = F->Rec != REC_NO && !F->StaticLocals;
+        S->OnStack = F->Rec != REC_NO && !S->Static;
         S->Loc = 0;
         do {                            /* sharing memory with those of other blocks */
             Again = 0;
             for (T = F->Locals; T != S; T = T->Next) {
-                if (T->Taken && T->Loc >= 0 && !InSlot (T) && S->Loc < T->Loc + T->Size && T->Loc < S->Loc + S->Size &&
+                if (T->Taken && T->Loc >= 0 && !InSlot (T) && T->OnStack == S->OnStack && S->Loc < T->Loc + T->Size && T->Loc < S->Loc + S->Size &&
                     !(S->Off < T->Off + T->Size && T->Off < S->Off + S->Size)) {
                     S->Loc = T->Loc + T->Size;
                     Again = 1;
                 }
             }
         } while (Again);
-        if (S->Loc + S->Size > StackVars) {
-            StackVars = S->Loc + S->Size;
+        if (S->Loc + S->Size > *(S->OnStack ? &StackVars : &Memory)) {
+            *(S->OnStack ? &StackVars : &Memory) = S->Loc + S->Size;
         }
     }
-    StackVars = (StackVars + 1) & ~1;
-    F->StackFrame = 0;
-    if (F->Rec != REC_NO && !F->StaticLocals) {
-        F->StackFrame = StackVars;
-    } else {
+    F->StackFrame = StackVars = (StackVars + 1) & ~1;
+    Memory = (Memory + 1) & ~1;
+    if (Memory) {
         int Base = LOC_OWN;
-        if (F->Rec == REC_NO && StackVars <= F->ASize - F->AFirst) {
+        if (F->Rec == REC_NO && Memory <= F->ASize - F->AFirst) {
             Base = LOC_ABS + F->ABase + F->AFirst;
-            AUsed = StackVars;
+            AUsed = Memory;
         } else {
-            F->OwnSize = StackVars;
+            F->OwnSize = Memory;
         }
         for (S = F->Locals; S; S = S->Next) {
-            if (S->Taken && S->Loc >= 0 && !InSlot (S)) {
+            if (S->Taken && S->Loc >= 0 && !S->OnStack && !InSlot (S)) {
                 S->Loc += Base;
             }
         }
@@ -734,9 +732,7 @@ void N8_Places (Fn* Func)
                 S->Loc += F->StackFrame;
             }
         }
-        if (F->Rec != REC_NO && !F->StaticLocals) {
-            F->StackFrame += StackVars;
-        }
+        F->StackFrame += StackVars;
     }
 
     /* the parameters' places on the stack are behind the function's own ones */

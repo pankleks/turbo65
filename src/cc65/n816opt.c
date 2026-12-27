@@ -2036,7 +2036,7 @@ static void Promote (void)
     int I, J;
     int Statics = 0;
     AccCount = 0;
-    if (F->Rec == REC_NO) {
+    if (F->Rec == REC_NO && !F->HasAsm) {               /* (__asm__ may name them) */
         AllUseMemory (2);
     }
     for (I = 0; I < F->StCount; ++I) {
@@ -2090,6 +2090,7 @@ static void Promote (void)
                 F->V[A->R].Param = 1 + A->S->Off + A->V;
                 F->V[A->R].Home = A->S;
             }
+            F->V[A->R].Static = A->S->Static && F->Rec != REC_NO;
             if (A->S->Own) {
                 F->V[A->R].Static = 1;
                 F->V[A->R].TMin = I;

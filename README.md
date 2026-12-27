@@ -56,10 +56,17 @@ Please read these numbers with care:
 
 ## Try it
 
+**[Download it](https://github.com/pankleks/turbo65/releases)** for Windows, macOS or Linux and unpack it. The programs are in `turbo65/bin` and find their libraries by themselves; if `CC65_HOME` is set for another cc65, unset it. Or build it, with `make` and gcc or clang:
+
 ```sh
 git clone https://github.com/pankleks/turbo65
 cd turbo65 && make
 export CC65_HOME=$PWD
+```
+
+A first program:
+
+```sh
 cat > hello.c <<'END'
 #include <stdio.h>
 int main (void) { printf ("Hello\n"); return 0; }
@@ -70,7 +77,7 @@ bin/cl65 -t sim816 -O -o hello hello.c              # 65816
 bin/sim816 -c hello
 ```
 
-It needs `make` and gcc or clang. `sim65` and `sim816` are small simulators that run the program, print its output and count the cycles.
+`sim65` and `sim816` are small simulators that run the program, print its output and count the cycles.
 
 For a real computer give its target, for example `bin/cl65 -t c64 --turbo -O -o hello.prg hello.c`. For your own 65816 machine begin with `-t none --cpu 65816`.
 
@@ -117,7 +124,7 @@ The pointer is in X, the counter in Y. cc65 keeps all three variables on its sof
 
 - C as in cc65: `int` has 16 bits, `long` 32 bits, no `float`.
 - For hardware code: a C function that gets into an interrupt vector by way of a table or of a function of your own is not recognised as an interrupt handler, and `op=` and `++` of a volatile bit-field read it twice.
-- We built and tested it on Linux only. The GitHub workflow also builds it on macOS and cross-builds the Windows tools, but nobody has used those yet.
+- We work on Linux. The packages for Windows and macOS are built and tested on GitHub: small programs run in the simulators, and about 400 test files, each compiled for all three CPUs, give exactly the same code on all three systems. Nobody has used them for real work yet.
 
 **6502 and 65C02 with `--turbo`**
 
@@ -158,7 +165,7 @@ Tests are no proof: earlier versions had passed many of them and still had error
 1. Run on a real W65C816S.
 2. Make the new code generator the normal one for the 65C02 and the 6502, when larger programs have run with it on real computers, also on a 6502.
 3. The benchmark as a separate repository, so that anyone can repeat it.
-4. Packages to download, and a guide for adding a target.
+4. A guide for adding a target.
 
 ## Licence
 

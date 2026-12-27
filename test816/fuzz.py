@@ -22,6 +22,16 @@ Programs from seed 20000000 on also have
 - functions called by assembly code, signal/raise and bsearch;
 - an interrupt after each 1 to N instructions that calls functions of the program;
 - 2 to 4 files.
+Programs from seed 30000000 on (some of them with what those from 10000000 on have) also have
+- functions that begin with a loop, which changes a parameter; the same expression several times;
+- counters of a char beside limits of 16 bits, steps like v = (unsigned char) v + 3 of an int;
+- a value that is stored, cut to a byte and tested; two ways that end with nearly the same code;
+- loops of two or three rounds with a return before the next division;
+- static variables that __asm__ reads and writes, the low byte of an address, members of returned structs;
+- now and then an array of more than 32 KB.
+
+A program that takes too long with every set of options is skipped only if the other code generator (cc65 -O for the 65C02) needs as
+much time for it.
 
 Build the tools and the libraries sim816 and sim65c02 first. Environment:
 HOSTCC (gcc or clang), CC65_REF (directory of another cc65, to see whether it
@@ -60,6 +70,11 @@ def E(n, g):
     if op == 'par': return '(%s)' % k[0] if n.k[0].op == 'deref' else k[0]
     if op == 'idx': return '%s[%s]' % (n.x, k[0])
     if op == 'widx': return wide(n, k, g)
+    if op == 'raw': return n.x
+    if op == 'adr':             # the low byte of an address, less that of the array
+        a, i, z, o = n.x
+        if g: return '((uint8_t)(%s))' % (k[0] if o == '^' else '%d + %s' % (i * z, k[0]))
+        return '((unsigned char)((unsigned char)((unsigned)&%s[%d] %s %s) %s (unsigned)%s))' % (a, 0 if o == '^' else i, o, k[0], '^' if o == '^' else '-', a)
     if op == 'vol': return vol(n, k, g, 'r')
     if op == 'fld': return '%s.%s' % (k[0], n.x)
     if op == 'arrow': return '%s->%s' % (n.x, k[0]) if k else '%s->%s' % n.x
@@ -173,6 +188,12 @@ def P(s, g, ind, out):
         c = '<' if st > 0 else '>'
         inc = {1: '++%s' % v, 2: '%s += 2' % v, -1: '--%s' % v}[st]
         out.append('%sfor (%s = %s; %s %s %s; %s) {' % (t, v, a, v, c, z, inc)); block(s.b[0], ind + 1); out.append(t + '}')
+    elif op == 'loop':          # first statement, step, 'for' or 'do'
+        a = []; P(s.x[0], g, 0, a); P(s.x[1], g, 0, a)
+        if s.x[2] == 'for': out.append('%sfor (%s %s; %s) {' % (t, a[0], e[0], a[1][:-1])); block(s.b[0], ind + 1); out.append(t + '}')
+        else: out.append(t + 'do {'); block(s.b[0], ind + 1); out.append('%s    %s' % (t, a[1])); out.append('%s} while (%s);' % (t, e[0]))
+    elif op == 'asm':           # to = from, both one byte with a fixed address
+        out.append(t + ('%s = %s;' % s.x if g else '__asm__("lda %%v", %s); __asm__("sta %%v", %s);' % s.x[::-1]))
     elif op == 'while':
         v, n = s.x
         out.append('%s%s = %d;' % (t, v, n)); out.append('%swhile (%s--) {' % (t, v)); block(s.b[0], ind + 1); out.append(t + '}')
@@ -198,9 +219,10 @@ class Gen:
     def __init__(s, seed):
         s.r = random.Random(seed)
         r = s.r
-        s.new = seed >= 10000000; s.vol = False; s.volnot = None; s.kptrs = []; s.places = {}; s.rows = []; s.elems = []; s.vols = []
+        s.more = seed >= 30000000; s.ro = []; s.pool = []; s.forced = set(); s.big = None
+        s.new = seed >= 10000000 and (not s.more or seed % 3 == 0); s.vol = False; s.volnot = None; s.kptrs = []; s.places = {}; s.rows = []; s.elems = []; s.vols = []
         s.globs = []; s.arrs = []; s.structs = []; s.fns = []
-        s.odd = seed >= 20000000; s.nparts = r.choice([2, 2, 3, 4]) if s.odd else 2; s.irqs = r.choice([500, 3000, 20000]) if s.odd else 0
+        s.odd = seed >= 20000000 and not s.more; s.nparts = r.choice([2, 2, 3, 4]) if s.odd else 2; s.irqs = r.choice([500, 3000, 20000]) if s.odd else 0
         s.recursive = r.random() < .6           # (without: counters of loops may be static, as with #pragma static-locals)
         for i in range(r.randint(3, 8)): s.globs.append(('g%d' % i, r.choice(TYPES), r.random() < .08))
         tiny = r.random() < .35                 # small arrays: two accesses often mean the same element
@@ -217,7 +239,10 @@ class Gen:
             for i in range(r.randint(0, 2)):
                 n = 'e%d' % i; s.elems.append((n, r.choice(sorted(ELEMS)), r.choice([3, 4, 7, 8]))); s.places[n] = r.choice(['', '', 'LOW', 'HIGH'])
             for i in range(r.randint(1, 6)): s.vols.append((i + 1, r.choice(TYPES), r.choice([0, 0, 0, 2, 3, 4]), r.random() < .3))
-        for i in range(r.randint(2, 6)): s.fns.append(s.func(i))
+        if s.more:
+            s.globs.append(('gz', 'uc', False))
+            if not s.new and r.random() < .1: s.big = ('uc', r.choice([33000, 36000, 40000])) if r.random() < .6 else ('u', r.choice([16500, 18000]))
+        for i in range(r.randint(2, 3 if s.big else 6)): s.fns.append(s.func(i))
 
     def value(s, t):
         r = s.r; sz = SIZE[t] * 8
@@ -340,6 +365,10 @@ class Gen:
             if e: return e
         for _ in range(12):
             c = r.random()
+            if s.more and c < .2:
+                e = s.extra(write)
+                if e and not (want == 'small' and SIZE[e.t] == 4): return e
+                continue
             if s.new and (not write or not s.pure) and r.random() < .3:
                 e = s.wild(d)
                 if want == 'small' and SIZE[e.t] == 4 and r.random() < .8: continue
@@ -369,6 +398,25 @@ class Gen:
         if s.locs: v, t = r.choice(s.locs); return N('var', t, x=v)
         return None if write else N('const', 'i', x=3)
 
+    def extra(s, write):
+        """operands that only the programs from 30000000 on have"""
+        r = s.r; c = r.random()
+        if s.ro and not write and c < .6: v = r.choice(s.ro); return N('var', s.ltypes[v], x=v)
+        if s.big and c < .85 and not (write and s.pure):
+            t, n = s.big; at = r.choice(FAR); at = at if at < n else n - 1
+            k = r.choice([0, 0, 1, 2, 5]); e = N('const', 'u', x=at - k)
+            if k: e = N('+', 'u', N('var', 'i', x='o%d' % k), e)
+            return N('widx', t, e, x=('bg', ((0, n),), ''))
+        if write: return None if s.pure else s.raw('z%s')
+        if c < .8: return s.raw('fz%s')
+        a = r.choice(s.arrs); s.ro, old = [], s.ro; k = s.lval(1, 'small') if not s.vol else N('const', 'i', x=5); s.ro = old
+        if k is None or SIZE[k.t] == 4 or any(x.op == 'vol' for x in nodes(k)): return None
+        return N('adr', 'uc', k, x=(a[0], r.randrange(a[2]), SIZE[a[1]], r.choice('++^')))
+
+    def raw(s, how):
+        t, z, f = s.r.choice([('uc', 2, 'a'), ('sc', 2, 'b'), ('sc', 4, 'a'), ('uc', 4, 'b'), ('i', 4, 'c')])
+        return N('raw', t, x=how % z + (' ().' if how[0] == 'f' else '.') + f)
+
     def cond(s, d):
         r = s.r
         c = r.random()
@@ -380,6 +428,15 @@ class Gen:
         return s.expr(d - 1)
 
     def expr(s, d, want=None):
+        if not s.more or s.vol: return s.expr1(d, want)
+        if d > 0 and s.pool and s.r.random() < .2:
+            e = s.r.choice(s.pool)
+            if want != 'small' or SIZE[e.t] < 4: return copy.deepcopy(e)
+        e = s.expr1(d, want)
+        if d > 0 and e.k: s.pool.append(e)
+        return e
+
+    def expr1(s, d, want=None):
         r = s.r
         c = r.random()
         if d <= 0 or c < .25: return s.lval(d, want) if r.random() < .75 else s.const('i' if want == 'small' else None)
@@ -482,9 +539,10 @@ class Gen:
 
     def stmts(s, n, depth, loops):
         r = s.r; out = []
-        keep = len(s.ptrs), len(s.sptrs), len(s.kptrs)
+        keep = len(s.ptrs), len(s.sptrs), len(s.kptrs), len(s.pool)
         for _ in range(n):
             c = r.random()
+            if s.more and depth > 0 and r.random() < .3: out += s.morestmt(depth, loops); continue
             if s.odd and depth > 0 and r.random() < .25: out.append(s.oddstmt(depth, loops)); continue
             if s.new and not s.pure and r.random() < .2:
                 q = r.random()
@@ -544,8 +602,80 @@ class Gen:
                 else:
                     a = r.choice(s.arrs); t = a[1]; a = N('idx', t, s.index(a[2], 1), x=a[0]); s.ptrs.append((p, t))
                 s.pdecl.append((p, a.t)); out.append(S('ptr', [a], x=p))
-        del s.ptrs[keep[0]:], s.sptrs[keep[1]:], s.kptrs[keep[2]:]         # (not set on every way)
+        del s.ptrs[keep[0]:], s.sptrs[keep[1]:], s.kptrs[keep[2]:], s.pool[keep[3]:]         # (not set on every way)
         return out
+
+    def morestmt(s, depth, loops):
+        r = s.r; q = r.random()
+        var = lambda v: N('var', s.ltypes[v], x=v)
+        num = lambda v, t='i': N('const', t, x=v)
+        def body(n, v=None):
+            s.ro += [v] * (v is not None); old = s.canbreak; s.canbreak = v is not None
+            b = s.stmts(r.randint(1, n), depth - 1, loops + (v is not None))
+            s.canbreak = old
+            if v is not None: s.ro.pop()
+            return b
+        def use(e): l = s.lval(1, None, True); return S('=', [l, e]) if l else S('text', x=';')
+        if q < .3 and loops < 2:                # a counter, its limit and its step have different types
+            v = s.newloc(r.choice(['uc', 'uc', 'sc', 'i', 'u'])); w = s.newloc('u'); t = s.ltypes[v]; most = r.choice([20, 40, 300 if loops == 0 and depth < 3 else 30])
+            lim = r.choice([num(r.choice([0, 1, 5, 100, 127, 128, 129, 200, 254, 255, 256, 257, 300, 1000]), r.choice(['i', 'i', 'u'])), N('&', 'u', N('cast', 'u', s.expr(1)), num(r.choice([7, 63, 511])))])
+            k = r.choice([1, 1, 1, 2, 3, -1, -1, -2, 5]); a = N('+' if k > 0 else '-', common(t, 'i'), var(v), num(abs(k)))
+            c = r.random(); cut = r.choice(['uc', 'uc', 'sc'])
+            if c < .3: a.k[0] = N('cast', cut, a.k[0]); a.t = 'i'
+            elif c < .6: a = N('cast', cut, a)
+            step = S('=', [var(v), a]) if c < .75 or abs(k) > 1 else S('expr', [N('pre', t, N('par', t, var(v)), x='++' if k > 0 else '--')])
+            test = N(r.choice(['<', '<', '!=', '<=']) if k > 0 else r.choice(['>', '!=', '>=']), 'i', var(v), lim if k > 0 else r.choice([num(0), num(-1), lim]))
+            guard = S('if', [N('>', 'i', N('pre', 'u', N('par', 'u', var(w)), x='++'), num(most))], [[S('text', x='break;')]])
+            first = S('=', [var(v), num(r.choice([0, 0, 1, 3, 250]) if k > 0 else r.choice([5, 100, 255, 3]))])
+            return [S('=', [var(w), num(0)]), S('loop', [test], [[guard] + body(2, v) + [use(var(v))] * (r.random() < .5)], (first, step, 'for')), use(var(w)), use(var(v))]
+        if q < .55:                             # stored, cut to a byte, tested
+            v = s.newloc(r.choice(['u', 'u', 'i'])); t = s.ltypes[v]; e = s.expr(1); out = [S('=', [var(v), e])]; seen = [var(v), N('cast', 'uc', var(v)), N('cast', 'uc', N('>>', prom(t), var(v), num(8)))]
+            for _ in range(r.randint(1, 4)):
+                c = r.random()
+                if c < .4: out.append(use(copy.deepcopy(r.choice(seen[:2] + seen[:1]))))
+                else:
+                    x = s.newloc('uc' if c < .8 else 'u'); y = var(v)
+                    out.append(S('=', [var(x), N('cast', 'uc', y) if c < .6 else N('cast', 'uc', N('>>', prom(t), y, num(8))) if c < .7 else N('&', common(t, 'i'), y, num(255))])); seen += [var(x)] * 2
+            x = copy.deepcopy(r.choice(seen)); c = r.random()
+            if c < .5: test = x if r.random() < .5 else N('!', 'i', x)
+            elif c < .75: test = N(r.choice(['==', '<', '>=', '!=']), 'i', x, num(r.choice([0, 1, 128, 255])))
+            else: test = N('<', 'i', N('cast', 'sc' if SIZE[x.t] == 1 else 'i', x), num(0))
+            return out + [S('if', [test], [body(1), body(1)][:r.randint(1, 2)])]
+        if q < .7:                              # two ways, nearly the same
+            z = s.expr(1, 'small'); a, b = s.lval(1, 'small'), s.lval(1, 'small'); o, p = r.choice(['<<', '+', '-', '>>']), r.choice(['+', '-', '^']); k = num(r.choice([1, 1, 2, 7, 8]))
+            l = s.lval(1, None, True)
+            if l is None or SIZE[a.t] == 4 or SIZE[b.t] == 4: return []
+            def way(x): y = N(o, prom(x.t), x, k); return S('=', [copy.deepcopy(l), N(p, common(y.t, z.t), y, copy.deepcopy(z))])
+            return [S('if', [s.cond(1)], [[way(a)], [way(b)]])]
+        if q < .85 and loops < 2 and s.canret and s.locs:       # a return between two divisions
+            x, t = r.choice(s.locs); v = s.newloc('uc')
+            e = N(r.choice(['/', '%', '/', '*']), prom(t), N('var', t, x=x), num(r.choice([3, 7, 10, 100])))
+            if r.random() < .3: e = N('+', prom(t), e, s.const('i')); e.t = common(e.k[0].t, e.k[1].t)
+            l = s.lval(1, None, True)
+            if l is None or l.op == 'var' and l.x == x: return []
+            test = N(r.choice(['>', '>', '<', '>=']), 'i', N('var', t, x=x), num(r.choice([9, 100, 255, 900, 9000])))
+            leave = S('return', [N('var', t, x=x)] if s.canret != 'void' else [], x=s.canret if s.canret != 'void' else None)
+            out = [S('for', (), [[S(r.choice(['=', '=', 'op=']), [l, e], x=r.choice('+^-')), S('if', [test], [[leave]])]], (v, 0, r.choice([2, 2, 3]), 1))]
+            if r.random() < .5: out.insert(0, S('if', [N('>', 'i', N('var', t, x=x), num(r.choice([20000, 32000])))], [[copy.deepcopy(leave)]]))
+            return out
+        if s.pure: return []
+        v = s.newloc('uc'); s.forced.add(v); s.ltypes['gz'] = 'uc'
+        if r.random() < .6: return [S('=', [var(v), s.expr(1)]), S('asm', x=('gz', v)), use(var('gz'))]
+        return [S('=', [var('gz'), s.expr(1)]), S('asm', x=(v, 'gz')), use(var(v))]
+
+    def firstloop(s):
+        """the function begins with a loop that changes a parameter"""
+        r = s.r; q, t = r.choice(s.locs); s.locs.remove((q, t)); s.ro = [q]
+        old = s.canbreak; s.canbreak = True; b = s.stmts(r.randint(1, 3), 1, 1); s.canbreak = old
+        v = N('var', t, x=q); p = prom(t); num = lambda x: N('const', 'i', x=x)
+        l = s.lval(1, None, True)
+        if l is not None: b.insert(0, S('op=', [l, v], x=r.choice('+^-')))
+        b = [x for x in b if not (x.op == 'if' and any(y.op == 'text' and y.x == 'continue;' for z in x.b for y in z))]
+        k = r.choice([1, 2, 3]); c = r.random()
+        if c < .6: step = N('-', p, N('&', p, v, num(r.choice([15, 63]))), num(k)); test = N('>', 'i', v, num(r.choice([3, 9])))
+        else: step = N('/', p, v, num(r.choice([2, 3, 5]))); test = N('!=', 'i', v, num(0))
+        s.locs.append((q, t)); s.ro = []
+        return S('loop', [test], [b], (S('text', x=';'), S('=', [v, step]), 'do' if c < .8 else 'for'))
 
     def oddstmt(s, depth, loops):
         r = s.r; q = r.random()
@@ -593,8 +723,9 @@ class Gen:
             for j in range(r.randint(1, 2)): a = r.choice(s.arrs); f.arrays.append(('qa%d' % j, a[1], a[2], a[0]))
         s.globals = s.arrs; s.arrs = s.arrs + [a[:3] for a in f.arrays for _ in range(2)]
         s.decl = []; s.pdecl = []; s.ptrs = []; s.sptrs = []; s.loop = []; s.canbreak = False
-        f.arr = None
-        init = []
+        f.arr = None; s.canret = f.ret or 'void'; s.pool = []; s.ro = []; s.forced = set()
+        init = []; lead = [s.firstloop()] if s.more and s.locs and r.random() < .5 else []
+        s.pool = []
         for j in range(r.randint(1, 5)):
             t = r.choice(TYPES); v = s.newloc(t)
             init.append(S('=', [N('var', t, x=v), s.expr(1)])); s.locs.append((v, t))
@@ -604,7 +735,7 @@ class Gen:
             v = s.newloc('uc')
             init.append(S('for', (), [[S('=', [N('idx', t, N('var', 'uc', x=v), x='la%d' % i), s.expr(1)])]], (v, 0, 8, 1)))
             s.arrs = s.arrs + [f.larr[0]]
-        f.top = s.top = len(init)
+        init = lead + init; f.top = s.top = len(init)
         body = s.stmts(r.randint(2, 7), 3, 0)
         s.arrs = s.globals
         f.body = init + body
@@ -614,16 +745,18 @@ class Gen:
         def counters(l):        # a recursive call must not change the counter of a loop that runs: no static ones
             for x in l:
                 if x.op in ('for', 'while', 'do'): f.statics.discard(x.x[0])
+                if x.op == 'loop' and x.x[0].op == '=': f.statics -= {x.x[0].e[0].x, 'v%d' % (int(x.x[0].e[0].x[1:]) + 1)}
                 if x.op == 'goto': f.statics -= {x.x[2], x.x[5]}
                 for b in x.b: counters(b)
         if s.recursive or s.odd: counters(f.body)
         if s.odd and f.pure: f.statics = set()          # (called in the interrupt)
+        f.statics |= s.forced
         f.again = None if f.pure or not s.recursive or r.random() < .5 else (r.random(), r.random() < .4, [r.choice([0, 1, 5, 200, 1000]) for _ in range(4)])
         s.ptrs = []; s.sptrs = []
         return f
 
     def mainbody(s):
-        s.pure = False; s.locs = []; s.loop = []; s.ptrs = []; s.sptrs = []; s.part = 0; s.ltypes = {}
+        s.pure = False; s.canret = None; s.pool = []; s.ro = []; s.locs = []; s.loop = []; s.ptrs = []; s.sptrs = []; s.part = 0; s.ltypes = {}
         out = []
         for _ in range(2):
             for f in s.fns:
@@ -633,6 +766,11 @@ class Gen:
                 out.append(S('text', x='show();'))
         return out
 
+def nodes(e):
+    yield e
+    for k in e.k: yield from nodes(k)
+
+FAR = [39999, 39005, 32767, 32768, 32769, 33001, 35999, 255, 256, 5]          # places in the large array
 # numbers in variables of the other file, no one changes them
 OPAQUE = {'o1': 1, 'o2': 2, 'o5': 5, 'om1': -1, 'om3': -3, 'osc': -2, 'ouc': 3}
 OTYPE = {'osc': 'sc', 'ouc': 'uc'}
@@ -732,7 +870,8 @@ def volcheck(gen, want, log, lbl, most):
     for l in want: c, i, off, n = l.split(); a.append((c, int(i), int(off), int(n)))
     for l in log:
         c, ad, n = l.split(); i, off = find(int(ad, 16))
-        if i >= 0 or c == 'w': b.append((c, i, off, int(n)))    # (the byte before the object may be read with 16 bits)
+        if c == 'r' and i >= 0 and off + int(n) > where[i][1]: continue         # (the byte before an object may be read with 16 bits)
+        if i >= 0 or c == 'w': b.append((c, i, off, int(n)))
     cut = len(a) >= 200000 or len(log) >= 200000
     x, y = accesses(a, cut), accesses(b, cut)
     if not cut and len(x) != len(y): return 'volatile: %d statements, not %d' % (len(y), len(x))
@@ -758,6 +897,12 @@ def decls(gen, g, ext):
         o.append('%s%s %s[%d]%s;' % (e, T[t], n, k, '' if ext else ' = {%s}' % ', '.join(str(r.getrandbits(7)) for _ in range(k))))
     o.append('%sst s0, sa[%d];' % (e, gen.nst))
     if gen.new: o += newdecls(gen, g, ext)
+    if gen.more:
+        if g and not gen.new: o.append('int ck(int, int, int);')
+        if not gen.new: o += ['%s%s %s%s;' % (e, T[{'osc': 'sc', 'ouc': 'uc'}.get(n, 'i')], n, '' if ext else ' = %d' % v) for n, v in OPAQUE.items()]
+        o.append('typedef struct { %s a; %s b; } t2; typedef struct { %s a; %s b; %s c; } t4;' % tuple(T[x] for x in ('uc', 'sc', 'sc', 'uc', 'i')))
+        o.append('%st2 z2%s; %st4 z4%s; t2 fz2(void); t4 fz4(void);' % (e, '' if ext else ' = {200, -3}', e, '' if ext else ' = {-100, 130, 0x1234}'))
+        if gen.big: o.append('%s%s bg[%d];' % (e, T[gen.big[0]], gen.big[1]))
     o.append('void chk(%s v);\nvoid show(void);' % T['ul'])
     return o
 
@@ -842,6 +987,9 @@ def program(gen, g):
         if p == 0:
             o.append(RT % T)
             if gen.new and g: o.append(HOST)
+            if gen.more:
+                o.append('t2 fz2(void) { return z2; }\nt4 fz4(void) { return z4; }')
+                if g and not gen.new: o.append('#include <stdlib.h>\nint ck(int i, int off, int n) { if (i + off < 0 || i + off >= n) exit(3); return i; }')
             if gen.odd:
                 o.append(ODD % '; '.join('sink += %s(%s)' % (f.name, ', '.join(['(%s)%d' % (T[t], 7 * j + 300) for j, (x, t) in enumerate(f.params)] + [y[3] for y in f.arrays]))
                                         for f in gen.fns if f.pure and (not f.static or f.part == 0)))
@@ -855,6 +1003,8 @@ def program(gen, g):
             for j in ['s0'] + ['sa[%d]' % j for j in range(gen.nst)]:
                 for fl in gen.fields: o.append('    chk(%s.%s);' % (j, fl[0]))
             if gen.odd: o.append('    off_irq();')
+            if gen.more: o += ['    chk(%s);' % x for x in ('z2.a', 'z2.b', 'z4.a', 'z4.b', 'z4.c')]
+            if gen.big: o += ['    chk(bg[%du]);' % x for x in FAR if x < gen.big[1]]
             if gen.new: o += newend(gen, g)
             o.append('    show();\n    return 0;\n}')
         parts.append('\n'.join(o) + '\n')
@@ -905,25 +1055,26 @@ def config(cc, target):
     c = c.replace('value = $0800', 'value = $1800')           # (some functions of the new programs have large frames)
     return c.replace('FEATURES {', 'SEGMENTS {\n    LOW: load = LOW, type = bss, optional = yes;\n    HIGH: load = HIGH, type = bss, optional = yes;\n}\nFEATURES {')
 
-def run_cc(parts, d, cc, cpu, opts, tag, gen):
+def run_cc(parts, d, cc, cpu, opts, tag, gen, times=1):
     files = ['c%d.c' % i for i in range(len(parts))]
     for f, p in zip(files, parts): open(os.path.join(d, f), 'w').write(p)
     target, sim = {'65816': ('sim816', 'sim816'), '6502': ('sim6502', 'sim65')}.get(cpu, ('sim65c02', 'sim65'))
     more = []; look = []
-    if gen.new and (cpu == '65816' or '--turbo' in opts):
+    full = cpu == '65816' or '--turbo' in opts
+    if gen.new:
         open(os.path.join(d, 'new.cfg'), 'w').write(config(cc, target)); more = ['-C', 'new.cfg']
         if gen.odd: files += [os.path.join(TESTS, 'faults', f) for f in ('cb.s', 'onirq.s' if cpu == '65816' else 'onirq8.s')]
     r, o = sh([cc + '/bin/cl65', '-t', target, *more, '-Ln', tag + '.lbl', *opts, '-o', tag, *files], d)
     if r: return b'compile: ' + b' '.join(l for l in o.split(b'\n') if b'Warning' not in l)
-    if more:
+    if more and full:
         lbl = {l.split()[2][1:]: int(l.split()[1], 16) for l in open('%s/%s.lbl' % (d, tag))}
         look = (['--one-bank'] if cpu == '65816' else []) + ['--watch-out', tag + '.vlog']
         for a, n in [(lbl['_vo_mark'], 1)] + [(IO + 16 * (i - 1) if io else lbl['_vo%d' % i], SIZE[t] * (n or 1)) for i, t, n, io in gen.vols]: look += ['--watch', '%d,%d' % (a, n)]
         if gen.odd: look += ['--irq-random', str(gen.irqs)]
     sim = os.path.join(ROOT, 'bin', sim)
     r, o = sh([sim, '-x', '400000000', *look, tag], d)
-    if SLOW and is_long(r, o): r, o = sh([sim, '-x', '5000000000' if cpu == '65816' else '60000000000', *look, tag], d, 300)       # a long program or an endless loop?
-    if more and r == 0:
+    if (SLOW or times > 1) and is_long(r, o): r, o = sh([sim, '-x', str(times * (5000000000 if cpu == '65816' else 60000000000)), *look, tag], d, 300 * times)       # a long program or an endless loop?
+    if more and full and r == 0:
         m = volcheck(gen, open(d + '/want.vlog').read().splitlines(), open('%s/%s.vlog' % (d, tag)).read().splitlines(), lbl, 2 if cpu == '65816' else 1)
         if m: return m.encode()
     return o + (b'too many cycles' if is_long(r, o) else b'')
@@ -958,7 +1109,10 @@ def test(gen, d, vs, strict=False):
         if out != want: bad.append(((cpu, o), out))
         # what is there of a very long program is right, but it does not end: only the slowest code may be so slow
         if out != want and o in ([], ['--turbo']) and b'too many cycles' in out and want.startswith(so_far(out)): bad.pop(); slow = True
-    if slow and bad and all(b'too many cycles' in b[1] and want.startswith(so_far(b[1])) for b in bad): return None, 'run 99'
+    if (slow or bad) and all(b'too many cycles' in b[1] and want.startswith(so_far(b[1])) for b in bad):
+        # endless, or a long program? The other code generator tells it
+        if SLOW and not (REF and bad) and b'too many cycles' in run_cc(parts, d, ROOT, '65C02', ['-O'], 'plain', gen, 2): return None, 'run 99'
+        if slow and not bad: bad.append((vs[0], b'endless'))
     if bad and REF:
         out = run_cc(parts, d, REF, '65C02', ['-O'], 'r', gen)
         if b'too many cycles' in out and all(b'too many cycles' in b[1] for b in bad): return None, 'run 99'

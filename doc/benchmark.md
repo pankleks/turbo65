@@ -17,7 +17,7 @@ A result is right if it is the one of gcc on a PC. Programs with a wrong result 
 
 | Compiler | Version | Speed | Size |
 |---|---|---|---|
-| Turbo65 | preview, 26 December 2026 | `--fast --zp-frame 200` | `--small --zp-frame 200` |
+| Turbo65 | preview, 27 December 2026 | `--fast --zp-frame 200` | `--small --zp-frame 200` |
 | cc65 | V2.19 | `-Oirs --codesize 300 -Cl` | `-Os` |
 | LLVM-MOS | SDK v23.5.0 (clang 24.0.0git 5421e27) | `-O3`, `mosw65816` | `-Oz` |
 | vbcc | 65816 r2 | `-O2` | `-O3 -size` |
@@ -30,7 +30,7 @@ In the README, speed is relative to the first cc65 column and size to the second
 **To know.**
 
 - Turbo65 compiles the program as a whole, in three passes. LLVM-MOS optimizes at link time, which is its default. The others compile each file on its own; each program is one file.
-- The start-up file is in assembler. For Turbo65 it says `; program-info: plain` (see [65816.md](65816.md)). Without that line the compiler must expect the worst of it, and the programs are about 15 % slower and larger.
+- The start-up file is in assembler. For Turbo65 it says `; program-info: plain` (see [65816.md](65816.md)). Without that line the compiler must expect the worst of it, and with `-O` the programs are about 18 % larger and slower: 15 % on the 65816, 25 to 28 % on the 6502 and 65C02 with `--turbo`.
 - cc65 V2.19 and LLVM-MOS make 8-bit code. Only Turbo65, vbcc and tcc816 use the 16-bit registers.
 - The size is that of the program's own code and constants. *Size with library* is the whole image, with the library and the start-up code. The image of tcc816 is a SNES cartridge and can't be compared.
 - Turbo65 has 200 bytes of zero page for variables here. With the default of 80 bytes the results are the same for these programs.
@@ -44,7 +44,7 @@ The same programs, and the same settings of cc65 to compare with. The numbers ar
 
 | Compiler | Version | Settings in the README |
 |---|---|---|
-| Turbo65 | preview, 26 December 2026 | `--turbo` with `--small`, `-O`, `--fast`; 80 bytes of zero page for variables |
+| Turbo65 | preview, 27 December 2026 | `--turbo` with `--small`, `-O`, `--fast`; 80 bytes of zero page for variables |
 | Oscar64 | commit 9408778 | `-O3 -xz -OM` (fastest), `-Os` |
 | LLVM-MOS | as above | `-O3`, `-Oz` |
 | vbcc | as above, target 6502 | `-O3 -speed -force-statics` |

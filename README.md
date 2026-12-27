@@ -40,9 +40,9 @@ Please read these numbers with care:
 
 | 65816 | Speed | Size | Size with library | Right results |
 |---|--:|--:|--:|--:|
-| **Turbo65 `--small`** | 3.6x | **-45 %** | **-45 %** | 26 of 26 |
+| **Turbo65 `--small`** | 3.6x | **-45 %** | **-44 %** | 26 of 26 |
 | **Turbo65 `-O`** | 4.1x | -42 % | -39 % | 26 of 26 |
-| **Turbo65 `--fast`** | **4.4x** | -17 % | -20 % | 26 of 26 |
+| **Turbo65 `--fast`** | **4.5x** | -17 % | -20 % | 26 of 26 |
 | LLVM-MOS `-O3` | 2.6x | +63 % | +23 % | 26 of 26 |
 | LLVM-MOS `-Oz` | 2.3x | -7 % | -26 % | 26 of 26 |
 | vbcc `-O2` | 1.9x | -12 % | -24 % | 24 of 26 |

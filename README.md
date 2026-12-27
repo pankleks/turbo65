@@ -4,7 +4,7 @@
 
 Turbo65 is based on [cc65](https://github.com/cc65/cc65). Many thanks to its authors: the C front end, the assembler, the linker, the libraries and decades of work are theirs. Turbo65 adds a new code generator for the W65C816S, and one for the 65C02 and the 6502, made with the help of AI.
 
-> **This is a preview.** The code it makes has run in a simulator and an emulator, **not yet on a real W65C816S**. For the 6502 and 65C02 there is a new code generator, too: switch it on with `--turbo`. Without that option they get almost the same code as from cc65.
+> **This is a preview.** The code it makes has run in a simulator and an emulator, **not yet on a real W65C816S**. For the 6502 and 65C02 there is a new code generator, too: switch it on with `--turbo`. On real hardware it has run small test programs on a W65C02S only. Without that option these CPUs get almost the same code as from cc65.
 
 ## Results
 
@@ -125,7 +125,7 @@ For the 6502 and 65C02 with `--turbo`:
 
 - Functions are called as in cc65, so its libraries, the ready targets and your assembler files can be linked unchanged.
 - Say in your own assembler files what they do: with the line `; program-info: plain` at the top a file calls only the C functions that it names, and not in an interrupt. Without it the compiler must expect the worst. A start-up file of your own that calls `_main` and has no such line makes the program about 25 % slower.
-- No program made with `--turbo` has run on a real computer yet, only in simulators. For the C64, C128 and others we checked only that programs can be linked.
+- On real hardware only small test programs have run, and only on a W65C02S (see [How it is tested](#how-it-is-tested)). No program made with `--turbo` has run on a real 6502, C64 or other ready target yet. For the C64, C128 and others we checked only that programs can be linked.
 
 ## How it is tested
 
@@ -141,13 +141,14 @@ For the 6502 and 65C02 with `--turbo`:
 - cc65's own test suite on both CPUs, with five sets of options.
 - 80,000 random programs before the last change, which was a merge and new routines to multiply and divide, and 14,000 after it. About 600 of them ran too long and were skipped; no other result was different from gcc's. About a third of the programs also checks interrupts and `setjmp`, or that each volatile object is accessed as often as the source says.
 - Sixteen complete programs were compiled for the 65C02. The thirteen with tests of their own pass them, in an emulator or a simulator.
+- On a real W65C02S: the 26 programs of the benchmark, a test of multiplication and division, and 204 random programs, at up to 8 MHz and a part also at 1 and 4 MHz. All 1,141 runs gave gcc's result, and eight programs that were timed took as many cycles as in the simulator, within 0.7 %. These programs are small (up to 10 KB) and use no interrupts, input or output.
 
 Tests are no proof: earlier versions had passed many of them and still had errors. If your program does something wrong, please open an issue with the smallest example you can make, the command you used and the output of `cl65 -V`.
 
 ## Plans
 
 1. Run on a real W65C816S.
-2. Make the new code generator the normal one for the 65C02 and the 6502, when it has run on real computers.
+2. Make the new code generator the normal one for the 65C02 and the 6502, when larger programs have run with it on real computers, also on a 6502.
 3. The benchmark as a separate repository, so that anyone can repeat it.
 4. Packages to download, and a guide for adding a target.
 

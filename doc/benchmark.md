@@ -40,7 +40,7 @@ In the README, speed is relative to the first cc65 column and size to the second
 
 ## 6502 and 65C02
 
-The same programs, and the same settings of cc65 to compare with. No measurement was made on a real computer.
+The same programs, and the same settings of cc65 to compare with. The numbers are from the simulator. Eight of the programs, compiled with `--turbo` for the 65C02, were also timed on a real W65C02S: the cycles are the same within 0.7 %.
 
 | Compiler | Version | Settings in the README |
 |---|---|---|

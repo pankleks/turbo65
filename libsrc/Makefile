@@ -112,7 +112,7 @@ datadir = $(PREFIX)/share/cc65
 
 all lib: $(TARGETS) n816
 
-libtest: $(TARGETTEST)
+libtest: $(TARGETTEST) n816
 
 mostlyclean:
 	$(call RMDIR,../libwrk)
@@ -153,23 +153,20 @@ zip:
 # "cl65 --small" links ../lib/small.lib before both: shorter and slower multiplications and divisions, for any CPU.
 .PHONY: n816
 n816: ../lib/n816.lib ../lib/small.lib
-../libwrk/n816/%.o: n816/%.s | ../lib
-	@$(call MKDIR,$(@D))
+../libwrk/n816/%.o: n816/%.s | ../libwrk/n816
 	../bin/ca65 -I ../asminc -o $@ $<
-../libwrk/small/%.o: small/%.s | ../lib
-	@$(call MKDIR,$(@D))
+../libwrk/small/%.o: small/%.s | ../libwrk/small
 	../bin/ca65 -I ../asminc -o $@ $<
 ../lib/n816.lib: $(patsubst %.s,../libwrk/%.o,$(sort $(wildcard n816/*.s)))
 ../lib/small.lib: $(patsubst %.s,../libwrk/%.o,$(sort $(wildcard small/*.s)))
-../lib/n816.lib ../lib/small.lib:
-	@$(call RMDIR,$@)
-	../bin/ar65 a $@ $^
+../lib/n816.lib ../lib/small.lib: | ../lib
+	../bin/ar65 a $@ $?
 
 $(TARGETS): | ../lib ../lib/small.lib
 	@$(MAKE) $(PD) $@ $(PQ)
 
 # ../lib must be created globally before doing lib targets in parallel
-../lib:
+../lib ../libwrk/n816 ../libwrk/small:
 	@$(call MKDIR,$@)
 
 else # TARGET

@@ -569,10 +569,14 @@ int main (int argc, char* argv[])
         Used = CPU816Step ();
         if (Used == 0) {
             /* The CPU has stopped, or waits */
-            if (NextIRQ == 0 || Mem[PC] == 0xDB) {
+            if (Mem[(PC - 1) & 0xFFFF] == 0xDB || (NextIRQ == 0 && IRQRandom == 0)) {
                 Crash ("The CPU has stopped", PC);
             }
-            Cycles = NextIRQ;
+            if (NextIRQ != 0) {
+                Cycles = NextIRQ;
+            } else {
+                IRQRequest = 1;
+            }
             continue;
         }
         Cycles += Used;

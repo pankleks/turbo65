@@ -30,7 +30,7 @@ The routines for all CPUs are new: they need fewer steps for small numbers, and 
 
 A program with them gets some 10 to 240 bytes longer, not with `--small`. The compiler for the 65816 calculates `a / b` and `a % b` of the same numbers once, uses short routines for numbers below 256, and multiplies instead of dividing a small number by a constant.
 
-The entries of the library and the bytes of the zero page they use are the same as before. New modules, for those who link their own selection: `udiv16by8`, `udiv32by8` (runtime), `n8mul8`, `n8div8`, `n8ldivide`, `n8sdivide` (n816.lib).
+The entries of the library are the same as before, and they use no other bytes of the zero page, with two exceptions: `itoa` also uses `ptr1` and `ptr4`, `ltoa` also `ptr4`. New modules, for those who link their own selection: `udiv16by8`, `udiv32by8` (runtime), `n8mul8`, `n8div8`, `n8ldivide`, `n8sdivide` (n816.lib).
 
 ## Errors of cc65 that are repaired
 

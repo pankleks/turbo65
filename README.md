@@ -116,7 +116,7 @@ The pointer is in X, the counter in Y. cc65 keeps all three variables on its sof
 ## What works and what does not
 
 - C as in cc65: `int` has 16 bits, `long` 32 bits, no `float`.
-- For hardware code: a C function that is copied from a table into an interrupt vector is not recognised as an interrupt handler, and `op=` and `++` of a volatile bit-field read it twice.
+- For hardware code: a C function that gets into an interrupt vector by way of a table or of a function of your own is not recognised as an interrupt handler, and `op=` and `++` of a volatile bit-field read it twice.
 - We built and tested it on Linux only. The GitHub workflow also builds it on macOS and cross-builds the Windows tools, but nobody has used those yet.
 
 **6502 and 65C02 with `--turbo`**

@@ -622,7 +622,8 @@ static void OptTurbo (const char* Opt attribute ((unused)), const char* Arg attr
 static void OptZPFrame (const char* Opt, const char* Arg)
 /* --zp-frame size: bytes of the zero page for variables (65816 only) */
 {
-    if (sscanf (Arg, "%d", &N8_ZPSize) != 1 || N8_ZPSize < 0 || N8_ZPSize > 200) {
+    char More;
+    if (sscanf (Arg, "%d%c", &N8_ZPSize, &More) != 1 || N8_ZPSize < 0 || N8_ZPSize > 200) {
         AbEnd ("Argument for %s is invalid", Opt);
     }
 }

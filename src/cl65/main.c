@@ -2002,7 +2002,8 @@ static void OptTurbo (const char* Opt attribute ((unused)),
 static void OptZPFrame (const char* Opt, const char* Arg)
 /* 65816: how many bytes of the zero page may be used for variables */
 {
-    if (sscanf (Arg, "%u", &ZPFrame) != 1 || ZPFrame > 200) {
+    char More;
+    if (sscanf (Arg, "%u%c", &ZPFrame, &More) != 1 || ZPFrame > 200) {
         Error ("Invalid argument to %s: %s", Opt, Arg);
     }
     ZPFrameGiven = 1;

@@ -1614,8 +1614,8 @@ static void StructRef (ExprDesc* Expr)
         */
         BitOffs = Field.V.Offs * CHAR_BITS;
         g_asr (Flags, BitOffs);
-        if (FieldSize == SIZEOF_CHAR && IsClassInt (Field.Type) && !IsTypeFragBitField (Field.Type)) {
-            /* Other members are above a char */
+        if (FieldSize <= SIZEOF_INT && !IsClassStruct (Field.Type) && !IsTypeArray (Field.Type) && !IsTypeFragBitField (Field.Type)) {
+            /* Other members may be above it */
             g_typecast (CG_TypeOf (Field.Type), Flags & ~CF_CONST);
         }
 

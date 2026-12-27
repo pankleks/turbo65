@@ -74,7 +74,7 @@
 */
 #if defined(__MINGW64__)
 #undef PRIXPTR
-#define PRIXPTR "I64x"
+#define PRIXPTR "I64X"
 #endif
 
 /*****************************************************************************/

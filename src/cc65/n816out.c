@@ -220,7 +220,8 @@ static int ByGain (const void* A, const void* B)
 {
     const Same* X = A;
     const Same* Y = B;
-    return X->Gain != Y->Gain ? Y->Gain - X->Gain : X->At[0] - Y->At[0];
+    /* (never 0: the order must not depend on the qsort of the C library) */
+    return X->Gain != Y->Gain ? Y->Gain - X->Gain : X->At[0] != Y->At[0] ? X->At[0] - Y->At[0] : X->N - Y->N;
 }
 
 static void Search (void)

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cc65.h>
 
 typedef unsigned char uc;
 typedef unsigned int ui;
@@ -86,6 +87,10 @@ static void words (ui a, ui b)
     if (sb < 0) p -= (ul) a << 16;
     if ((long) sa * sb != (long) p) fail ("s16 * s16 = 32", a, b);
     if ((ui) (a * (uc) b) != (ui) mul (a, (uc) b)) fail ("u16 * u8", a, b);
+    if (umul16x16r32 (a, b) != mul (a, b)) fail ("umul16x16r32", a, b);
+    if (umul16x8r32 (a, (uc) b) != mul (a, (uc) b)) fail ("umul16x8r32", a, b);
+    if (umul8x8r16 ((uc) a, (uc) b) != (ui) mul ((uc) a, (uc) b)) fail ("umul8x8r16", a, b);
+    if (imul16x16r32 (sa, sb) != (long) p) fail ("imul16x16r32", a, b);
     if (b == 0) return;
 
     p = divide (a, b);
@@ -120,6 +125,7 @@ static void longs (ul a, ul b)
     q = a / b;
     r = a % b;
     if (q != p || r != rest) fail ("ul/%", a, b);
+    if (b < 65536UL && p < 65536UL && udiv32by16r16 (a, (ui) b) != (p | rest << 16)) fail ("udiv32by16r16", a, b);
 
     p = divide (sa < 0 ? -a : a, sb < 0 ? -b : b);
     if ((sa ^ sb) < 0) p = -p;
@@ -228,6 +234,10 @@ int main (void)
             }
             if ((uc) (i ^ j) & 1) {
                 longs (edge[i], edge[j]);
+            }
+            /* the largest quotients of 16 bits: remainders of 17 bits on the way */
+            if (i < 19 && j < 19 && edge[j]) {
+                longs (mul (edge[i], edge[j]) + edge[j] - 1, edge[j]);
             }
         }
         constants (edge[i]);

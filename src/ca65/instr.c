@@ -1913,9 +1913,28 @@ static int EvalEA (const InsDesc* Ins, EffAddr* A)
 
 
 
+static void CountMemRefs (const ExprNode* E)
+/* The symbols of an operand that is not used as a number */
+{
+    if (E == 0 || EXPR_IS_LEAF (E->Op)) {
+        if (E && E->Op == EXPR_SYMBOL) {
+            ++E->V.Sym->MemRefs;
+        }
+        return;
+    }
+    CountMemRefs (E->Left);
+    CountMemRefs (E->Right);
+}
+
+
+
 static void EmitCode (EffAddr* A)
 /* Output code for the data in A */
 {
+    if ((A->AddrModeBit & AM65_ALL_IMM) == 0 && A->Opcode != 0xF4) {    /* (PEA) */
+        CountMemRefs (A->Expr);
+    }
+
     /* Check how many extension bytes are needed and output the instruction */
     switch (ExtBytes[A->AddrMode]) {
 

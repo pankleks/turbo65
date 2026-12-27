@@ -37,11 +37,13 @@
 **   A file         a module
 **   D name         it defines this symbol
 **   R name         it refers to this symbol
+**   T name         .. and may use its address for more than to jump there
 **   I              it may call functions through pointers
 **   H              it may run in an interrupt
 **
 ** I and H are there if the module doesn't say that it isn't so, with
-** .fopt comment, "program-info: .." (see OptComment() in ca65).
+** .fopt comment, "program-info: .." (see OptComment() in ca65). With such a
+** line there is no T if ca65 has seen only jumps and memory operands.
 **
 ** The names of C symbols have no underline here, all others have a dot in
 ** front.
@@ -148,6 +150,7 @@ void ProgInfoWrite (void)
 /* Write ProgInfoName */
 {
     unsigned I, J;
+    int MayTakeAddress;
 
     /* Create the file */
     FILE* F = fopen (ProgInfoName, "w");
@@ -182,6 +185,7 @@ void ProgInfoWrite (void)
         if (IsTargetLib (O)) {
             continue;
         }
+        MayTakeAddress = (O->Header.Flags & (OBJ_FLAGS_PROGINFO | OBJ_FLAGS_NOADDRESS)) != (OBJ_FLAGS_PROGINFO | OBJ_FLAGS_NOADDRESS);
         fprintf (F, "A %u\n", I + 1);
         for (J = 0; J < CollCount (&O->Exports); ++J) {
             const Export* E = CollConstAt (&O->Exports, J);
@@ -193,6 +197,9 @@ void ProgInfoWrite (void)
         for (J = 0; J < CollCount (&O->Imports); ++J) {
             const Import* Imp = CollConstAt (&O->Imports, J);
             PutName (F, 'R', GetString (Imp->Name));
+            if (MayTakeAddress) {
+                PutName (F, 'T', GetString (Imp->Name));
+            }
         }
         if (MayDo (O, OBJ_FLAGS_POINTERS)) {
             fprintf (F, "I\n");

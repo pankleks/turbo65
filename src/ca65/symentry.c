@@ -98,6 +98,7 @@ SymEntry* NewSymEntry (const StrBuf* Name, unsigned Flags)
     S->ExportId   = ~0U;
     S->Expr       = 0;
     S->ExprRefs   = AUTO_COLLECTION_INITIALIZER;
+    S->MemRefs    = 0;
     S->ExportSize = ADDR_SIZE_DEFAULT;
     S->AddrSize   = ADDR_SIZE_DEFAULT;
     memset (S->ConDesPrio, 0, sizeof (S->ConDesPrio));
@@ -172,6 +173,8 @@ void SymTransferExprRefs (SymEntry* From, SymEntry* To)
 
     /* Remove all symbol references from the old symbol */
     CollDeleteAll (&From->ExprRefs);
+    To->MemRefs += From->MemRefs;
+    From->MemRefs = 0;
 }
 
 

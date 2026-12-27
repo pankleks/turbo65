@@ -212,7 +212,7 @@ int main (void) { return f1 (1) + f2 (2) + f3 (3); }
     put('use.c', 'int use (char* p, int n) { int i; for (i = 0; i < n; ++i) p[i] = i; return 1; }\n')
     put('check.c', '#pragma check-stack (on)\nint f (int x) { return x + 1; }\nint main (void) { return f (2); }\n')
     put('full.c', '#pragma bss-name (push, "ZEROPAGE")\nchar big[40];\n#pragma bss-name (pop)\nint main (void) { return big[3]; }\n')
-    # what is known of the library's functions: also with an exit() of the program's own and with the short routines
+    # what is known of the library's functions: also with functions of the program's own that no other one calls (exit, sleep), and with the short routines
     put('known.c', '''#include <string.h>
 static char s[20], t[20];
 static int one (int a, int b) { return a - b; }
@@ -220,7 +220,7 @@ static int two (int a, int b) { return strcmp (s, t) ? a : b; }
 static int walk (int n, int (*f) (int, int)) { int i, r = 0; for (i = 1; i < n; ++i) { strcpy (s, t); r += f (i, n) * n; } return r; }
 int main (void) { return walk (3, one) + walk (4, two); }
 ''')
-    put('start.s', '; program-info: plain\n        .import _main\n        .export _exit\n        .export __STARTUP__ : absolute = 1\n_exit:  jsr _main\n        rts\n')
+    put('start.s', '; program-info: plain\n        .import _main\n        .export _exit\n        .export __STARTUP__ : absolute = 1\n_exit:  jsr _main\n        rts\n        .export _sleep\n_sleep: rts\n')
     cl = [tool('cl65'), '-t', 'sim816']
     all_c = ['my prog.c', 'two.c', 'add it.s']
     bad = []
@@ -285,6 +285,13 @@ int main (void) { return walk (3, one) + walk (4, two); }
     for t in ('; program-info: %s', ';; program-info: %s', ' .fopt comment, "program-info: %s"'):
         check('program-info: ' + t, [info_of(t % x) for x in ('plain', 'pointers', 'interrupt', 'pointers interrupt')] == [[], ['I'], ['H'], ['I', 'H']])
     check('program-info: a wrong word', info_of('; program-info: plane') == 1)
+    def use_of(text):               # is the address of a function used, or does the file only jump there?
+        info_of(text + '\n .import _f')
+        return re.findall(r'^([RT]) f$', open(os.path.join(w, 'pi.inf')).read(), re.M)
+    plain = '; program-info: plain\n '
+    check('a file that only calls a function', [use_of(plain + x) for x in ('jmp _f', 'jsr _f', ' lda _f+1,x', '.proc x\n jmp _f\n .endproc')] == [['R']] * 4)
+    check('a file that uses the address of a function', [use_of(x) for x in (plain + '.addr _f', plain + 'lda #<_f', plain + 'jmp _f\n .addr _f',
+                                                         plain + '.p816\n pea _f', plain + '.word _f-1', 'jmp _f')] == [['R', 'T']] * 6)
 
     # object files that were compiled with different knowledge about the program don't link
     f = [os.path.join(HERE, 'faults', x) for x in ('m1a.c', 'm1b.c')]

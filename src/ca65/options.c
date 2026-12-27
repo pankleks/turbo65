@@ -60,7 +60,7 @@ static Option*          OptLast = 0;
 static unsigned         OptCount = 0;
 
 /* What the file does, OBJ_FLAGS_xxx */
-unsigned                ProgInfoFlags = 0;
+unsigned                ProgInfoFlags = OBJ_FLAGS_NOADDRESS;
 
 
 

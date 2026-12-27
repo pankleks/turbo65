@@ -47,7 +47,8 @@
 **   H name variable                       its address is stored in this variable, that is none of this C file, or (-) at an address, or
 **                                         used by inline assembly code: it may run at any time, in an interrupt, if no file has a G
 **                                         for the variable
-**   A file                                an assembly file. After it: D name  defines, R name  refers to, I  jumps through a pointer,
+**   A file                                an assembly file. After it: D name  defines, R name  refers to, T name  .. and uses its address,
+**                                         I  jumps through a pointer,
 **                                         H  may run in an interrupt. D name_16: a second entry of the function "name", called
 **                                         in native mode with 16 bits: the last argument in A, the others on the C stack, the
 **                                         result in A (4 bytes: A and X). Such a function calls no C
@@ -576,12 +577,7 @@ static void Load (void)
             Replaced = P[I].Taken = 1;
         }
     }
-    for (I = 0; I < DefCount; ++I) {            /* .. in assembly code */
-        if (Returns (Defs[I].Name) && Listed (Defs[I].Name) >= 0) {
-            Replaced = P[Defs[I].N].Taken = 1;
-        }
-    }
-    for (I = 0; I < RCount; ++I) {              /* .. or one that a function of the library calls (_sysremove) */
+    for (I = 0; I < RCount; ++I) {              /* .. what functions of the library call, also in assembly code (write, _sysremove) */
         int To = strcmp (R[I].File, "*") == 0 ? FindFn (R[I].Name, "") : -1;
         if (To >= 0 && !P[To].Main && Returns (R[I].Name)) {
             Replaced = P[To].Taken = 1;
@@ -611,7 +607,11 @@ static void Load (void)
                 }
                 break;
             case 'T':
-                if (To >= 0) { P[To].Taken = 1; } else { AddEscaped (R[I].Name); }
+                if (To < 0) {
+                    AddEscaped (R[I].Name);
+                } else if (P[R[I].N].Name || (!P[To].Main && Returns (R[I].Name))) {       /* (not: the start-up file) */
+                    P[To].Taken = 1;
+                }
                 break;
             case 'V': case 'W':
                 if (To >= 0) {
@@ -634,7 +634,6 @@ static void Load (void)
                 if (To >= 0 && To != R[I].N) {
                     AddCall (&P[R[I].N], To);
                     P[To].Asm = 1;
-                    P[To].Taken |= !P[To].Main && (P[To].Name || Returns (R[I].Name));      /* (perhaps in a table) */
                 }
                 if (To < 0) {
                     AddEscaped (R[I].Name);

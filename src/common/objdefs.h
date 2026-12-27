@@ -57,6 +57,7 @@
 #define OBJ_FLAGS_PROGINFO      0x0002  /* .fopt comment, "program-info: .." */
 #define OBJ_FLAGS_POINTERS      0x0004  /* .. pointers: calls through pointers */
 #define OBJ_FLAGS_INTERRUPT     0x0008  /* .. interrupt: runs in an interrupt */
+#define OBJ_FLAGS_NOADDRESS     0x0010  /* C names of other files are only jumped to, or the memory there is used */
 
 
 

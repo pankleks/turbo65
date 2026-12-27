@@ -103,6 +103,7 @@ struct SymEntry {
     unsigned            ExportId;       /* Id of export if this is one */
     struct ExprNode*    Expr;           /* Symbol expression */
     Collection          ExprRefs;       /* Expressions using this symbol */
+    unsigned            MemRefs;        /* .. that jump to it or use the memory there */
     unsigned char       ExportSize;     /* Export address size */
     unsigned char       AddrSize;       /* Address size of label */
     unsigned char       ConDesPrio[CD_TYPE_COUNT];      /* ConDes priorities... */

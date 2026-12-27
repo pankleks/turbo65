@@ -39,6 +39,7 @@
 #include "addrsize.h"
 #include "check.h"
 #include "hashfunc.h"
+#include "objdefs.h"
 #include "mmodel.h"
 #include "scopedefs.h"
 #include "symdefs.h"
@@ -50,6 +51,7 @@
 #include "expr.h"
 #include "global.h"
 #include "objfile.h"
+#include "options.h"
 #include "scanner.h"
 #include "segment.h"
 #include "sizeof.h"
@@ -761,6 +763,9 @@ void WriteImports (void)
             ObjWriteVar (S->Name);
             WriteLineInfo (&S->DefLines);
             WriteLineInfo (&S->RefLines);
+            if (S->MemRefs != CollCount (&S->ExprRefs) && SB_At (GetStrBuf (S->Name), 0) == '_') {
+                ProgInfoFlags &= ~OBJ_FLAGS_NOADDRESS;
+            }
         }
         S = S->List;
     }

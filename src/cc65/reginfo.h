@@ -174,7 +174,7 @@ static inline int PStatesAreKnown (unsigned short PFlags, unsigned WhatStates)
 ** Note: WhatStates takes PSTATE_* rather than PFVAL_*.
 */
 {
-    return ((PFlags << (PSTATE_BITS_SHIFT - 8)) & WhatStates & PSTATE_BITS_MASK) == 0;
+    return (((unsigned) PFlags << (PSTATE_BITS_SHIFT - 8)) & WhatStates & PSTATE_BITS_MASK) == 0;
 }
 
 static inline int PStatesAreUnknown (unsigned short PFlags, unsigned WhatStates)

@@ -90,7 +90,7 @@ jobs:
       - name: All systems must make the same code
         run: |
           head *.sum; cmp linux.sum windows.sum; cmp linux.sum macos.sum
-          rm *.sum; sha256sum turbo65-* > SHA256SUMS; cat SHA256SUMS; ls -la
+          rm *.sum *.sum.gz; sha256sum turbo65-* > SHA256SUMS; cat SHA256SUMS; ls -la
       - if: startsWith(github.ref, 'refs/tags/')
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |

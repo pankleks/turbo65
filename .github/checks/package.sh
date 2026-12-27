@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests an unpacked package on the system it is made for: package.sh PACKAGE-DIR SOURCE-DIR HASH-FILE
-# It must find its files without CC65_HOME, and make the same code as the package on every other system: HASH-FILE gets a sum of it.
+# It must find its files without CC65_HOME, and make the same code as the package on every other system: HASH-FILE gets sums of it,
+# HASH-FILE.gz the code.
 set -eu
 unset CC65_HOME
 p=$(cd "$1" && pwd); src=$(cd "$2" && pwd); out=$(pwd)/$3
@@ -19,13 +20,17 @@ done
 "$p/bin/cl65" -t c64 --turbo -O -o hello.prg hello.c
 sum < hello.prg > "$out"
 n=0; : > all.s
+export LC_ALL=C                                                         # (the order of the files)
 for t in "sim6502 --turbo" "sim65c02 --turbo" sim816; do
     for f in "$src"/test/val/*.c "$src"/test816/faults/*.c; do
+        if grep -q "__DATE__\|__TIME__" "$f"; then continue; fi
         cp "$f" t.c                                                     # (its path would be in the output)
+        echo ";;; $t $(basename "$f")" >> all.s
         if "$p/bin/cc65" -t $t -O -I "$src/test816/faults" -I "$src/test/val" -o t.s t.c > /dev/null 2>&1; then
-            tr -d '\r' < t.s | grep -v "^; *File generated\|\.fopt" >> all.s; n=$((n + 1))
-        else echo "; $t $(basename "$f"): not compiled" >> all.s; fi
+            tr -d '\r' < t.s >> all.s; n=$((n + 1))
+        else echo "; not compiled" >> all.s; fi
     done
 done
 sum < all.s >> "$out"; echo "$n" >> "$out"; cat "$out"
+gzip -n < all.s > "$out.gz"
 [ $n -gt 500 ]

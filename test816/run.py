@@ -331,7 +331,6 @@ ARGS = {'bank': ['--one-bank'], 'arr': ['--one-bank'], 'neg': ['--one-bank'], 'p
 SEEDS = [20101168]                      # random programs that showed a fault
 EXIT = {'fp1': 43, 'st1': 1, 'reg': 255}          # (reg: sim816 fills the memory with $FF)
 PRINTS = {'cbm': b'434\n', 'l32': b'24\n', 'irq1': b'', 'irq2': b'', 'irq3': b'78\n', 'asmtab': b'78 3002\n', 'names': b'7 7 0\n3 9 300 18 7 0\n200 77 22317\n', 'sj6': b'-697430002\n'}      # (the others: what the code for the 65C02 prints)
-ONLY816 = {'irq3'}                       # programs with assembly code for the 65816
 WATCH = {'post': ('x', 'r1 w1'), 'vol2': ('v', 'r2'), 'wide': ('a', 'r2'), 'mul': ('x', 'r2'), 'reg': (0xD000, 'r2'), 'io': (0xB001, 'w1')}  # the accesses to a volatile variable
 
 def fault_one(name, label, opts, want):
@@ -361,7 +360,7 @@ def fault_one(name, label, opts, want):
 
 def faults(a):
     clean('faults')
-    names = sorted({f[:-2] for f in os.listdir(os.path.join(HERE, 'faults')) if f.endswith('.c')} - {f[:-2] for x in FILES.values() for f in x if f.endswith('.c')} - (set() if TARGET == 'sim816' else ONLY816))
+    names = sorted({f[:-2] for f in os.listdir(os.path.join(HERE, 'faults')) if f.endswith('.c')} - {f[:-2] for x in FILES.values() for f in x if f.endswith('.c')} - (set() if TARGET == 'sim816' else {'irq3'}))        # (its assembly code is for the 65816)
     options = [x for x in OPTIONS if x[0] != 'none'] + [('small1', ['--small', '--no-whole-program']), ('fast1', ['--fast', '--no-whole-program']),
                                                        ('zp0', ['-O', '--zp-frame', '0'])]
     bad = 0

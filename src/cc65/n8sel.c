@@ -1504,14 +1504,12 @@ static void ShiftByte (nop_t Op, int K)
             }
         } else {
             for (I = 0; I < K; ++I) {
-                if (N8_CMOS || 1) {
-                    Node* M = Temp (1);
-                    Opnd O = VarPlace (M->R, 0);
-                    Index (I_STA, &O);
-                    Index (I_LSR, &O);
-                    Acc (I_ROR);
-                    KillLane (M->R, 0);
-                }
+                Node* M = Temp (1);
+                Opnd O = VarPlace (M->R, 0);
+                Index (I_STA, &O);
+                Index (I_LSR, &O);
+                Acc (I_ROR);
+                KillLane (M->R, 0);
             }
         }
         return;
@@ -3997,10 +3995,7 @@ static void Cases (const Case* C, int N, int Default, int Tested, int64_t Sub)
             Op0 (I_SEC);
             Imm (I_SBC, Low - Sub);
         }
-        if (Low + Span <= 255) {
-            Imm (I_CMP, Span);
-            Branch (I_BCS, Default);
-        } else if (Low) {
+        if (Low + Span <= 255 || Low) {
             Imm (I_CMP, Span);
             Branch (I_BCS, Default);
         }
@@ -4268,8 +4263,7 @@ static void Entry (void)
         if (!V->Param || !V->Entry || V->Loc < 0 || V->Param - 1 < Stacked || (V->OnStack && V->Loc == Off)) {
             continue;
         }
-        T = Mk (N_LOAD, V->Narrow ? 1 : V->Size, Off + V->Size <= 256 ? Mk (N_ADD, 2, StackPointer (), Num (Off, 2))
-                                                                      : Mk (N_ADD, 2, StackPointer (), Num (Off, 2)), 0);
+        T = Mk (N_LOAD, V->Narrow ? 1 : V->Size, Mk (N_ADD, 2, StackPointer (), Num (Off, 2)), 0);
         D = ToVar (I);
         if (V->Narrow) {
             T = Mk (N_EXT, V->Size, T, 0);
@@ -4286,51 +4280,6 @@ static void Entry (void)
     }
 }
 
-static void RegVars (void)
-/* Which variables living in A, X, Y are alive where? */
-{
-    int B, I, J, R, Any = 0;
-    int Count = F->StCount + 2;
-    unsigned* Live;
-    for (R = 0; R < 3; ++R) {
-        LiveVar[R] = xrealloc (LiveVar[R], Count * sizeof (int));
-        OutVar[R] = xrealloc (OutVar[R], Count * sizeof (int));
-        memset (LiveVar[R], 0, Count * sizeof (int));
-        memset (OutVar[R], 0, Count * sizeof (int));
-        Keep[R] = 0;
-    }
-    for (I = 0; I < F->VCount; ++I) {
-        Any |= F->V[I].Loc >= LOC_REG;
-    }
-    if (!Any) {
-        return;
-    }
-    N8_Liveness (F);
-    Live = xmalloc (((F->VCount + 31) / 32 + 1) * 4);
-    for (B = 0; B < N8_BlockCount; ++B) {
-        const Block* K = &N8_Blocks[B];
-        memcpy (Live, K->Out, ((F->VCount + 31) / 32 + 1) * 4);
-        for (I = K->End - 1; I >= K->First; --I) {
-            const Stmt* S = F->St[I];
-            for (J = 0; J < F->VCount; ++J) {
-                if (F->V[J].Loc >= LOC_REG && BIT_GET (Live, J)) {
-                    OutVar[F->V[J].Loc - LOC_REG][I] = J + 1;
-                }
-            }
-            if (S->R >= 0) {
-                BIT_CLR (Live, S->R);
-            }
-            N8_StNoteUses (S, Live, 0);
-            for (J = 0; J < F->VCount; ++J) {
-                if (F->V[J].Loc >= LOC_REG && BIT_GET (Live, J)) {
-                    LiveVar[F->V[J].Loc - LOC_REG][I] = J + 1;
-                }
-            }
-        }
-    }
-    xfree (Live);
-}
-
 static void SetVars (int I)
 /* The variables living in the registers are there before the statement, whatever way led to it */
 {
@@ -4342,21 +4291,12 @@ static void SetVars (int I)
     }
 }
 
-static int VolatileBytes (const Node* N)
-/* The bytes of volatile objects that the tree reads */
-{
-    return N == 0 ? 0 : (N->Op == N_LOAD && N->Vol ? N->Size : 0) + VolatileBytes (N->A) + VolatileBytes (N->B);
-}
-
 static void CheckVolatile (const Stmt* S, int From)
 /* Do the statement's instructions, from that one on, access each byte of the volatile objects once? If not: with a statement of its own
 ** for each access
 */
 {
-    int I, N = VolatileBytes (S->A) + VolatileBytes (S->B) + (S->Op == S_STORE && S->Vol ? S->Size : 0);
-    for (I = 0; S->Op == S_CALL && I < S->Count; ++I) {
-        N += VolatileBytes (S->Arg[I]);
-    }
+    int N = N8_StVolatile (S);
     for (; From < F->ICount; ++From) {
         N -= F->I[From].Vol;
     }
@@ -4394,7 +4334,8 @@ static int Select (Fn* Func)
     }
     TempUsed = Pushed = Failed = PostCount = CacheCount = 0;
     memset (Pin, 0, sizeof (Pin));
-    RegVars ();
+    N8_RegVars (F, LiveVar, OutVar);
+    memset (Keep, 0, sizeof (Keep));
     for (I = 0; I < 3; ++I) {
         Keep[I] = LiveVar[I][0];
     }

@@ -112,6 +112,59 @@ int N8_IsCPointer (const Fn* F, const Node* N)
     return N->Op == N_ADDR || (N->Op == N_LOAD && N->Uns && N->Size == 2) || (N->Op == N_VREG && F->V[N->R].Ptr && N->V == 0);
 }
 
+int N8_CountIn (const Node* N, const Node* What)
+{
+    return N == 0 ? 0 : N8_SameTree (N, What) ? 1 : N8_CountIn (N->A, What) + N8_CountIn (N->B, What);
+}
+
+Node* N8_Instead (Node* N, const Node* What, Node* By)
+{
+    Node* A;
+    Node* B;
+    if (N == 0) {
+        return N;
+    }
+    if (N8_SameTree (N, What)) {
+        return By;
+    }
+    A = N8_Instead (N->A, What, By);
+    B = N8_Instead (N->B, What, By);
+    if (A != N->A || B != N->B) {
+        Node* M = xmalloc (sizeof (Node));
+        *M = *N;
+        M->A = A;
+        M->B = B;
+        return M;
+    }
+    return N;
+}
+
+void N8_StInstead (Stmt* S, const Node* What, Node* By)
+{
+    int J;
+    S->A = N8_Instead (S->A, What, By);
+    S->B = N8_Instead (S->B, What, By);
+    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
+        S->Arg[J] = N8_Instead (S->Arg[J], What, By);
+    }
+}
+
+static int VolatileBytes (const Node* N)
+/* The bytes of volatile objects that the tree reads */
+{
+    return N == 0 ? 0 : (N->Op == N_LOAD && N->Vol ? N->Size : 0) + VolatileBytes (N->A) + VolatileBytes (N->B);
+}
+
+int N8_StVolatile (const Stmt* S)
+/* The bytes of volatile objects that the statement reads or writes */
+{
+    int I, N = VolatileBytes (S->A) + VolatileBytes (S->B) + (S->Op == S_STORE && S->Vol ? S->Size : 0);
+    for (I = 0; S->Op == S_CALL && I < S->Count; ++I) {
+        N += VolatileBytes (S->Arg[I]);
+    }
+    return N;
+}
+
 int N8_Uses (const Node* N, int R)
 /* How often does the tree read a register? */
 {
@@ -1168,24 +1221,22 @@ static void SimplifyStmt (Stmt* S)
 
 Block* N8_Blocks = 0;
 int    N8_BlockCount = 0;
-static int* LabelAt;                    /* statement of each label */
-static int  LabelAtSize = 0;
+int*   N8_LabelAt = 0;                  /* statement of each label */
 
 static int IsEnd (const Stmt* S)
 {
     return S->Op == S_JUMP || S->Op == S_RET || S->Op == S_SWITCH;
 }
 
-static void FindLabels (void)
+void N8_FindLabels (const Fn* F)
 {
     int I;
-    if (LabelAtSize == 0) {
-        LabelAtSize = 0x10000;
-        LabelAt = xmalloc (LabelAtSize * sizeof (int));
+    if (N8_LabelAt == 0) {
+        N8_LabelAt = xmalloc (0x10000 * sizeof (int));
     }
     for (I = 0; I < F->StCount; ++I) {
         if (F->St[I]->Op == S_LABEL) {
-            LabelAt[F->St[I]->L & 0xFFFF] = I;
+            N8_LabelAt[F->St[I]->L & 0xFFFF] = I;
         }
     }
 }
@@ -1206,7 +1257,7 @@ static int Final (int L)
 {
     int N;
     for (N = 0; N < 20; ++N) {
-        int I = LabelAt[L & 0xFFFF];
+        int I = N8_LabelAt[L & 0xFFFF];
         while (I < F->StCount && (F->St[I]->Op == S_LABEL || F->St[I]->Op == S_NOP)) {
             ++I;
         }
@@ -1218,7 +1269,7 @@ static int Final (int L)
     }
     /* one label is enough for a place */
     {
-        int I = LabelAt[L & 0xFFFF];
+        int I = N8_LabelAt[L & 0xFFFF];
         while (I > 0 && F->St[I - 1]->Op == S_LABEL) {
             --I;
         }
@@ -1232,7 +1283,7 @@ static int CleanJumps (void)
     int I, J, Change = 0, Dead = 0;
     static unsigned char Used[0x10000];
     Compact ();
-    FindLabels ();
+    N8_FindLabels (F);
     memset (Used, 0, sizeof (Used));
     for (I = 0; I < F->StCount; ++I) {
         Stmt* S = F->St[I];
@@ -1258,7 +1309,7 @@ static int CleanJumps (void)
         }
     }
     Compact ();
-    FindLabels ();
+    N8_FindLabels (F);
     for (I = 0; I < F->StCount; ++I) {
         Stmt* S = F->St[I];
         if (S->Op == S_JUMP || S->Op == S_BRANCH) {
@@ -1319,7 +1370,7 @@ static void MakeBlocks (void)
         BlockOfSize = F->StCount + 100;
         BlockOf = xrealloc (BlockOf, BlockOfSize * sizeof (int));
     }
-    FindLabels ();
+    N8_FindLabels (F);
     for (I = 0; I < F->StCount; ++I) {
         if (I == 0 || F->St[I]->Op == S_LABEL || F->St[I - 1]->Op == S_BRANCH || IsEnd (F->St[I - 1])) {
             if (I) {
@@ -1337,10 +1388,10 @@ static void MakeBlocks (void)
         const Stmt* S = F->St[K->End - 1];
         K->Succ = xmalloc (((S->Op == S_SWITCH ? S->Count : 0) + 2) * sizeof (int));
         if (S->Op == S_JUMP || S->Op == S_BRANCH || S->Op == S_SWITCH) {
-            K->Succ[K->SuccCount++] = BlockOf[LabelAt[S->L & 0xFFFF]];
+            K->Succ[K->SuccCount++] = BlockOf[N8_LabelAt[S->L & 0xFFFF]];
         }
         for (J = 0; S->Op == S_SWITCH && J < S->Count; ++J) {
-            K->Succ[K->SuccCount++] = BlockOf[LabelAt[S->CaseL[J] & 0xFFFF]];
+            K->Succ[K->SuccCount++] = BlockOf[N8_LabelAt[S->CaseL[J] & 0xFFFF]];
         }
         if (!IsEnd (S) && B + 1 < N8_BlockCount) {
             K->Succ[K->SuccCount++] = B + 1;
@@ -1424,6 +1475,51 @@ void N8_Liveness (Fn* Func)
     } while (Change);
 }
 
+int N8_RegVars (Fn* F, int** LiveVar, int** OutVar)
+/* Which variables living in A, X, Y are alive where? */
+{
+    int B, I, J, R, Any = 0;
+    int Count = F->StCount + 2;
+    unsigned* Live;
+    for (R = 0; R < 3; ++R) {
+        LiveVar[R] = xrealloc (LiveVar[R], Count * sizeof (int));
+        OutVar[R] = xrealloc (OutVar[R], Count * sizeof (int));
+        memset (LiveVar[R], 0, Count * sizeof (int));
+        memset (OutVar[R], 0, Count * sizeof (int));
+    }
+    for (I = 0; I < F->VCount; ++I) {
+        Any |= F->V[I].Loc >= LOC_REG;
+    }
+    if (!Any) {
+        return 0;
+    }
+    N8_Liveness (F);
+    Live = xmalloc (((F->VCount + 31) / 32 + 1) * 4);
+    for (B = 0; B < N8_BlockCount; ++B) {
+        const Block* K = &N8_Blocks[B];
+        memcpy (Live, K->Out, ((F->VCount + 31) / 32 + 1) * 4);
+        for (I = K->End - 1; I >= K->First; --I) {
+            const Stmt* S = F->St[I];
+            for (J = 0; J < F->VCount; ++J) {
+                if (F->V[J].Loc >= LOC_REG && BIT_GET (Live, J)) {
+                    OutVar[F->V[J].Loc - LOC_REG][I] = J + 1;
+                }
+            }
+            if (S->R >= 0) {
+                BIT_CLR (Live, S->R);
+            }
+            N8_StNoteUses (S, Live, 0);
+            for (J = 0; J < F->VCount; ++J) {
+                if (F->V[J].Loc >= LOC_REG && BIT_GET (Live, J)) {
+                    LiveVar[F->V[J].Loc - LOC_REG][I] = J + 1;
+                }
+            }
+        }
+    }
+    xfree (Live);
+    return 1;
+}
+
 static void SimplifyAll (void)
 {
     int I;
@@ -1448,7 +1544,7 @@ static int Thread (void)
         Node* V;
         int T, At;
         if (End->Op == S_JUMP) {
-            At = LabelAt[End->L & 0xFFFF];
+            At = N8_LabelAt[End->L & 0xFFFF];
             Set = K->End - 2 >= K->First ? F->St[K->End - 2] : 0;
         } else if (End->Op == S_ASSIGN && K->End < F->StCount && F->St[K->End]->Op == S_LABEL) {
             At = K->End;
@@ -2501,7 +2597,7 @@ static int Rotate (void)
 /* A loop whose condition is at its beginning: move the condition to its end, one jump less on each way through it */
 {
     int I, J, H, B, E;
-    FindLabels ();
+    N8_FindLabels (F);
     for (J = 0; J < F->StCount; ++J) {
         Stmt** New;
         Stmt* S = F->St[J];
@@ -2510,7 +2606,7 @@ static int Rotate (void)
         if (S->Op != S_JUMP) {
             continue;
         }
-        H = LabelAt[S->L & 0xFFFF];
+        H = N8_LabelAt[S->L & 0xFFFF];
         if (H > J) {
             continue;
         }
@@ -2712,28 +2808,6 @@ static void NoteTerms (Node* A, int Block)
     }
 }
 
-static Node* UseInstead (Node* N, const Node* What, Node* By)
-{
-    Node* A;
-    Node* B;
-    if (N == 0) {
-        return N;
-    }
-    if (N8_SameTree (N, What)) {
-        return By;
-    }
-    A = UseInstead (N->A, What, By);
-    B = UseInstead (N->B, What, By);
-    if (A != N->A || B != N->B) {
-        Node* M = xmalloc (sizeof (Node));
-        *M = *N;
-        M->A = A;
-        M->B = B;
-        return M;
-    }
-    return N;
-}
-
 #define MAX_KEPT 30
 static Node* Kept[MAX_KEPT];            /* the values that have a register of their own already, */
 static int KeptReg[MAX_KEPT];
@@ -2747,10 +2821,10 @@ static Node* NewValue (Node* N, const Stmt* S)
     if (S->Op != S_ASSIGN || S->A->Size != 2 || N8_HasLoad (S->A, 0) || Contains (S->A, S->R)) {
         return N;
     }
-    M = Simp (UseInstead (N, N8_Reg (F, S->R), S->A));
+    M = Simp (N8_Instead (N, N8_Reg (F, S->R), S->A));
     for (I = 0; I < KeptCount; ++I) {
         if (!Contains (Kept[I], S->R)) {                                /* (that one follows a moment later) */
-            M = UseInstead (M, Kept[I], N8_Reg (F, KeptReg[I]));
+            M = N8_Instead (M, Kept[I], N8_Reg (F, KeptReg[I]));
         }
     }
     if (N8_Byte) {
@@ -2769,7 +2843,7 @@ static int GivesAddress (const Stmt* S);
 
 static Node* UseOften (Node* N, Node* By)
 {
-    return UseInstead (N, Often[0], By);
+    return N8_Instead (N, Often[0], By);
 }
 
 static void Follow (Node* (*Use) (Node*, Node*))
@@ -3147,20 +3221,15 @@ static void Bounds8 (void)
     }
 }
 
-static int CountIn (const Node* N, const Node* L)
-{
-    return N == 0 ? 0 : N8_SameTree (N, L) ? 1 : CountIn (N->A, L) + CountIn (N->B, L);
-}
-
 static int InAddresses (const Node* N, const Node* L)
 /* How often is this load a part of an address in the tree? */
 {
-    return N == 0 ? 0 : N->Op == N_LOAD ? CountIn (N->A, L) : InAddresses (N->A, L) + InAddresses (N->B, L);
+    return N == 0 ? 0 : N->Op == N_LOAD ? N8_CountIn (N->A, L) : InAddresses (N->A, L) + InAddresses (N->B, L);
 }
 
 static int StInAddresses (const Stmt* S, const Node* L)
 {
-    int J, N = (S->Op == S_STORE || GivesAddress (S) ? CountIn (S->A, L) : InAddresses (S->A, L)) + InAddresses (S->B, L);
+    int J, N = (S->Op == S_STORE || GivesAddress (S) ? N8_CountIn (S->A, L) : InAddresses (S->A, L)) + InAddresses (S->B, L);
     for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
         N += InAddresses (S->Arg[J], L);
     }
@@ -3190,13 +3259,7 @@ static int KeepLoad (Node* N, int At, int In)
             Stmt* S = N8_NewStmt (S_ASSIGN);
             F->V[R].Narrow = F->V[R].Uns = N->Size == 1;
             for (J = At; J < I; ++J) {
-                Stmt* U = F->St[J];
-                int K;
-                U->A = UseInstead (U->A, N, By);
-                U->B = UseInstead (U->B, N, By);
-                for (K = 0; U->Op == S_CALL && K < U->Count; ++K) {
-                    U->Arg[K] = UseInstead (U->Arg[K], N, By);
-                }
+                N8_StInstead (F->St[J], N, By);
             }
             S->R = R;
             S->A = N8_Ext (N, 2, 1);

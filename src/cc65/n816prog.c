@@ -1443,8 +1443,7 @@ void N8_Finish (void)
             N8_Dump (F, stderr);
         }
         if (Info) {
-            Stmt** St = F->St;                  /* (its lines come after F's, which are known only at the end) */
-            FILE* Out = Info;
+            FILE* Out = Info;                   /* (its lines come after F's, which are known only at the end) */
             int64_t Size;
             char* Text;
             Info = tmpfile ();
@@ -1455,7 +1454,6 @@ void N8_Finish (void)
             Size = (int64_t) fread (Text, 1, Size, Info);
             fclose (Info);
             Info = Out;
-            (void) St;
             N8_Optimize (F);
             Generate (F);
             fprintf (Info, "F %s %s %s%s%s%s%s %d ", N8_FileName, F->Name, F->IsStatic ? "s" : "", F->Variadic ? "v" : "",

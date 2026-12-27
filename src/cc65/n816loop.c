@@ -211,21 +211,7 @@ static void Lives (void)
 /*                       a register of its own in a loop                     */
 /*****************************************************************************/
 
-static int* LabelAt;
 static int First, Last;                 /* the loop: its first statement (a label), and its last one (the jump back) */
-
-static void FindLabels (void)
-{
-    int I;
-    if (LabelAt == 0) {
-        LabelAt = xmalloc (0x10000 * sizeof (int));
-    }
-    for (I = 0; I < F->StCount; ++I) {
-        if (F->St[I]->Op == S_LABEL) {
-            LabelAt[F->St[I]->L & 0xFFFF] = I;
-        }
-    }
-}
 
 static int Inside (int At)
 {
@@ -340,12 +326,12 @@ static void Split (int R)
             if (S->R == R) {
                 S->R = New;
             }
-            if (Set && S->Op == S_JUMP && !Inside (LabelAt[S->L & 0xFFFF]) && LiveAt (LabelAt[S->L & 0xFFFF], R)) {
+            if (Set && S->Op == S_JUMP && !Inside (N8_LabelAt[S->L & 0xFFFF]) && LiveAt (N8_LabelAt[S->L & 0xFFFF], R)) {
                 Out[N++] = CopyTo (R, New);
             }
         } else {
             for (J = 0; (L = Goal (S, J)) != 0; ++J) {
-                if (Inside (LabelAt[*L & 0xFFFF]) && LiveAt (LabelAt[*L & 0xFFFF], R)) {
+                if (Inside (N8_LabelAt[*L & 0xFFFF]) && LiveAt (N8_LabelAt[*L & 0xFFFF], R)) {
                     Out[N++] = CopyTo (New, R);
                     break;
                 }
@@ -360,7 +346,7 @@ static void Split (int R)
                     continue;
                 }
                 for (K = 0; (L = Goal (F->St[J], K)) != 0; ++K) {
-                    int At = LabelAt[*L & 0xFFFF], M;
+                    int At = N8_LabelAt[*L & 0xFFFF], M;
                     if (Inside (At) || !LiveAt (At, R)) {
                         continue;
                     }
@@ -413,7 +399,8 @@ static void Split (int R)
     xfree (Ways);
 }
 
-static int CallAt (const Stmt* S)
+static int Destroys (const Stmt* S)
+/* Does it leave nothing in A, X and Y? (as in n816loc.c) */
 {
     return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A));
 }
@@ -428,7 +415,7 @@ static int WantsSplit (int R)
             In += N;
         } else {
             Out += N;
-            Calls |= CallAt (F->St[I]);
+            Calls |= Destroys (F->St[I]);
         }
     }
     return In > 0 && (Out > 1 || (Out > 0 && Calls)) && (LiveAt (First, R) || In > 0);
@@ -444,14 +431,14 @@ static void SplitLoops (void)
     if (F->StCount > 3000) {
         return;
     }
-    FindLabels ();
+    N8_FindLabels (F);
     for (I = 0; I < F->StCount; ++I) {                  /* (by their beginning: an outer one comes first) */
         int End = -1;
         if (F->St[I]->Op != S_LABEL) {
             continue;
         }
         for (J = I + 1; J < F->StCount; ++J) {
-            if ((F->St[J]->Op == S_JUMP || F->St[J]->Op == S_BRANCH) && LabelAt[F->St[J]->L & 0xFFFF] == I) {
+            if ((F->St[J]->Op == S_JUMP || F->St[J]->Op == S_BRANCH) && N8_LabelAt[F->St[J]->L & 0xFFFF] == I) {
                 End = J;
             }
         }
@@ -466,12 +453,12 @@ static void SplitLoops (void)
             if (F->V[R].Size != 2) {
                 continue;
             }
-            FindLabels ();
+            N8_FindLabels (F);
             for (First = 0; F->St[First] != Heads[I]; ++First) {
             }
             for (Last = First; F->St[Last] != Tails[I]; ++Last) {
             }
-            for (J = First; J <= Last && !CallAt (F->St[J]); ++J) {
+            for (J = First; J <= Last && !Destroys (F->St[J]); ++J) {
             }
             if (J <= Last || N8_WaysIn (F, First, Last) == 3) {
                 break;
@@ -670,7 +657,7 @@ static int GoesOn (void)
     int* L;
     for (I = First; I < Last; ++I) {
         for (J = 0; (L = Goal (F->St[I], J)) != 0; ++J) {
-            if (LabelAt[*L & 0xFFFF] == First) {
+            if (N8_LabelAt[*L & 0xFFFF] == First) {
                 return 1;
             }
         }
@@ -685,7 +672,7 @@ static int InInnerLoop (int At)
     int* L;
     for (I = At; I <= Last; ++I) {
         for (J = 0; (L = Goal (F->St[I], J)) != 0; ++J) {
-            int T = LabelAt[*L & 0xFFFF];
+            int T = N8_LabelAt[*L & 0xFFFF];
             if (T <= At && T > First) {
                 return 1;
             }
@@ -698,7 +685,7 @@ static void CountDown (void)
 /* for (v = 0; v < n; ++v), and v is not used in the loop: down to 0, that needs no comparison */
 {
     int I, J;
-    FindLabels ();
+    N8_FindLabels (F);
     for (Last = 0; Last < F->StCount; ++Last) {
         Stmt* B = F->St[Last];
         Stmt* Init = 0;
@@ -711,7 +698,7 @@ static void CountDown (void)
             continue;
         }
         V = C->A->R;
-        First = LabelAt[B->L & 0xFFFF];
+        First = N8_LabelAt[B->L & 0xFFFF];
         if (First > Last || F->V[V].Size != 2 || F->V[V].Param || F->V[V].Static || UsesIn (V, 0, F->StCount - 1) != 2) {
             continue;
         }
@@ -759,7 +746,7 @@ static void CountDown (void)
                 (Step->A->Op == N_EXT && (N->Min < 0 || N->Max > To))) {
                 continue;
             }
-            for (I = LabelAt[J1->L & 0xFFFF]; I < Last && F->St[I]->Op == S_LABEL; ++I) {
+            for (I = N8_LabelAt[J1->L & 0xFFFF]; I < Last && F->St[I]->Op == S_LABEL; ++I) {
             }
             if (I != Last) {
                 continue;
@@ -831,12 +818,6 @@ static void CountToZero (void)
 static int Reenters (const Stmt* S)
 {
     return (S->Op == S_CALL || S->Op == S_ASM) && N8_ProgReenters (F, S);
-}
-
-static int Destroys (const Stmt* S)
-/* Does it leave nothing in A, X and Y? (as in n816loc.c) */
-{
-    return S->Op == S_CALL || S->Op == S_ASM || (S->Op == S_ASSIGN && S->A->Size == 4 && N8_IsRoutine (F, S->A));
 }
 
 static int EveryCall;                   /* what SaveAtCalls is about */

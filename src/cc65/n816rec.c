@@ -878,17 +878,6 @@ static void Binary (const ROp* O, nop_t Signed, nop_t Unsigned)
     P = N8_Node (Op, IS_CMP (Op) ? 2 : Size, A, B);
 }
 
-static int Power2 (uint64_t V)
-{
-    int I;
-    for (I = 0; I < 32; ++I) {
-        if (V == UINT64_C (1) << I) {
-            return I;
-        }
-    }
-    return -1;
-}
-
 static void AddEq (const ROp* O, int Live, Node* Addr, int Minus)
 /* *Addr += value */
 {
@@ -1266,7 +1255,7 @@ static void Step (int At)
             P->Uns = O->Offs != 0;
             break;
         case R_DIV:
-            K = (O->Flags & CF_CONST) && Uns ? Power2 (O->Val) : -1;
+            K = (O->Flags & CF_CONST) && Uns ? N8_Power2 (O->Val) : -1;
             if (K >= 0) {
                 Size = Size == 1 ? 2 : Size;
                 P = ToSize (P, Size, Uns);
@@ -1276,7 +1265,7 @@ static void Step (int At)
             }
             break;
         case R_MOD:
-            K = (O->Flags & CF_CONST) && Uns && O->Val != 0xFFFFFFFFUL ? Power2 (O->Val) : -1;
+            K = (O->Flags & CF_CONST) && Uns && O->Val != 0xFFFFFFFFUL ? N8_Power2 (O->Val) : -1;
             if (K >= 0) {
                 P = ToSize (P, Size, Uns);
                 P = N8_Node (N_AND, Size, P, N8_Const ((int64_t) O->Val - 1, Size));

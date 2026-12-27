@@ -342,6 +342,10 @@ int   N8_WaysIn (const Fn* F, int From, int To);
 int   N8_IsCPointer (const Fn* F, const Node* N);
 int64_t  N8_StepOf (const Node* N);
 #define PULLED_MAX      4096            /* a number from an index that is taken to the address */
+int   N8_CountIn (const Node* N, const Node* What);     /* how often is it there? */
+Node* N8_Instead (Node* N, const Node* What, Node* By); /* the tree with another value in the places of that one */
+void  N8_StInstead (Stmt* S, const Node* What, Node* By);
+int   N8_StVolatile (const Stmt* S);
 int   N8_Uses (const Node* N, int R);
 int   N8_StUses (const Stmt* S, int R);
 void  N8_StNoteUses (const Stmt* S, unsigned* Use, const unsigned* Def);
@@ -365,7 +369,10 @@ typedef struct {
 } Block;
 extern Block* N8_Blocks;
 extern int    N8_BlockCount;
+extern int*   N8_LabelAt;               /* the statement of each label, after .. */
+void  N8_FindLabels (const Fn* F);
 void  N8_Liveness (Fn* F);
+int   N8_RegVars (Fn* F, int** Live, int** Out);        /* which variables living in A, X, Y are alive before and behind each statement? 0: there is none */
 void  N8_FlowRanges (Fn* F);                            /* ranges of the registers at all places */
 void  N8_AllRanges (Fn* F);                             /* .. once more, for what is there now: those of all assignments together */
 void  N8_RangesAt (int B);                              /* F->V[].Min, Max are those at the beginning of the block */

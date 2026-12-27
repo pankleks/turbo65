@@ -51,45 +51,13 @@ static Fn* F;                           /* the function in work */
 /*                             a / b and a % b                               */
 /*****************************************************************************/
 
-static int HowOften (const Node* N, const Node* What)
-{
-    return N == 0 ? 0 : N8_SameTree (N, What) ? 1 : HowOften (N->A, What) + HowOften (N->B, What);
-}
-
 static int StHowOften (const Stmt* S, const Node* What)
 {
-    int J, Count = HowOften (S->A, What) + HowOften (S->B, What);
+    int J, Count = N8_CountIn (S->A, What) + N8_CountIn (S->B, What);
     for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
-        Count += HowOften (S->Arg[J], What);
+        Count += N8_CountIn (S->Arg[J], What);
     }
     return Count;
-}
-
-static Node* Instead (Node* N, const Node* What, Node* By)
-/* The tree with another value in the places of that one */
-{
-    Node* M;
-    if (HowOften (N, What) == 0) {
-        return N;
-    }
-    if (N8_SameTree (N, What)) {
-        return By;
-    }
-    M = xmalloc (sizeof (Node));
-    *M = *N;
-    M->A = Instead (N->A, What, By);
-    M->B = Instead (N->B, What, By);
-    return M;
-}
-
-static void StInstead (Stmt* S, const Node* What, Node* By)
-{
-    int J;
-    S->A = Instead (S->A, What, By);
-    S->B = Instead (S->B, What, By);
-    for (J = 0; S->Op == S_CALL && J < S->Count; ++J) {
-        S->Arg[J] = Instead (S->Arg[J], What, By);
-    }
 }
 
 static int Ends (const Stmt* S)
@@ -161,13 +129,13 @@ static int Join (int I, const Node* N)
     if (Divs) {
         Node* Q = Assigned (I + New++, N8_Node (D->Op, D->Size, A, B));
         for (J = I + New; J < End + New; ++J) {
-            StInstead (F->St[J], D, Q);
+            N8_StInstead (F->St[J], D, Q);
         }
     }
     if (Mods) {
         Node* R = Assigned (I + New++, N8_Node (M->Op, M->Size, A, B));
         for (J = I + New; J < End + New; ++J) {
-            StInstead (F->St[J], M, R);
+            N8_StInstead (F->St[J], M, R);
         }
     }
     return New;

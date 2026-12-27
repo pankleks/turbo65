@@ -123,7 +123,8 @@ typedef struct {
     int             Indirect;           /* calls through a pointer */
     int             Taken, Asm, Irq;    /* its address is used; assembly code calls it; the interrupt does */
     int             Mismatch;           /* called with other arguments */
-    int             InMain, InIrq;      /* what can lead to it */
+    int             InMain, InIrq;      /* what can lead to it: main(); an interrupt (its number) */
+    int             Anytime;            /* .. more than one of them: it can be called while it runs */
     int             Group;              /* of functions that call each other */
     int             Cyclic;
     int             Low, Mark;          /* (search) */
@@ -209,8 +210,7 @@ static void AddOutside (const char* Name, int Kind)
     Outs[OutsCount++].Kind = Kind;
 }
 
-static int OutsideKind (const char* Name)
-/* .. of a function that is not a C function of the program, -1: nothing is known */
+static int Listed (const char* Name)
 {
     int I;
     for (I = 0; I < OutsCount; ++I) {
@@ -218,7 +218,14 @@ static int OutsideKind (const char* Name)
             return Outs[I].Kind;
         }
     }
-    return Defined (Name, "_16") >= 0 ? 'N' : -1;
+    return -1;
+}
+
+static int OutsideKind (const char* Name)
+/* .. of a function that is not a C function of the program, -1: nothing is known */
+{
+    int K = Listed (Name);
+    return K < 0 && Defined (Name, "_16") >= 0 ? 'N' : K;
 }
 
 static int Replaced;                    /* the program has its own version of a library function (write, malloc): others may call it */
@@ -287,12 +294,19 @@ static void Search (int N)
 }
 
 static void Reach (int N, int Irq)
+/* Irq: number of the interrupt, 0: from main() */
 {
     int I;
-    if (Irq ? P[N].InIrq : P[N].InMain) {
+    if (Irq ? P[N].InIrq == Irq || P[N].Anytime : P[N].InMain) {
         return;
     }
-    if (Irq) { P[N].InIrq = 1; } else { P[N].InMain = 1; }
+    if (Irq == 0) {
+        P[N].InMain = 1;
+    } else if (P[N].InIrq) {
+        P[N].Anytime = 1;
+    } else {
+        P[N].InIrq = Irq;
+    }
     for (I = 0; I < P[N].CallCount; ++I) {
         Reach (P[N].Calls[I], Irq);
     }
@@ -345,7 +359,7 @@ static int IsFast (const PFn* F)
 static int HasSlots (const PFn* F)
 /* Do the arguments have fixed places? (8 bits: with recursion too, what lives over the calls is copied to the C stack then) */
 {
-    return IsFast (F) && (N8_Byte || !F->Cyclic) && !(F->InMain && F->InIrq);
+    return IsFast (F) && (N8_Byte || !F->Cyclic) && !F->Anytime;
 }
 
 static int SizeFor (const PFn* F, int What)
@@ -367,7 +381,7 @@ static int SizeFor (const PFn* F, int What)
 }
 
 static void Frames (int Irq, int ZStart, int AStart, int* ZEnd, int* AEnd)
-/* The places of all functions of one kind; the groups are numbered from the called ones up */
+/* The places of all functions that only main() (0) or only this interrupt leads to; the groups are numbered from the called ones up */
 {
     int G, I, J;
     for (G = 0; G < Groups; ++G) {
@@ -385,12 +399,12 @@ static void Frames (int Irq, int ZStart, int AStart, int* ZEnd, int* AEnd)
         ATop = A;
         for (I = 0; I < PCount; ++I) {
             PFn* F = &P[I];
-            if (F->Group != G || (F->InIrq && !F->InMain) != Irq) {
+            if (F->Group != G || (F->Anytime ? 0 : F->InIrq) != Irq) {
                 continue;
             }
             F->ZBase = Z;
             F->ABase = A;
-            if (F->Name && !(F->InMain && F->InIrq)) {
+            if (F->Name && !F->Anytime) {
                 int Free = Z < N8_ZPSize ? N8_ZPSize - Z : 0;
                 F->PSize = HasSlots (F) ? SlotBytes (F->Sizes, 0) : 0;
                 F->ZSize = F->ZNeed <= Free ? F->ZNeed : F->PSize <= Free ? Free & ~1 : 0;
@@ -465,7 +479,7 @@ static void Load (void)
     FILE* In;
     int FileNo;
     Ref* R = 0;
-    int RCount = 0, RMax = 0, I, J, Cur = -1, AllIrq = 0;
+    int RCount = 0, RMax = 0, I, J, Cur = -1, AllIrq = 0, Irqs = 0;
     if (Loaded || N8_ProgIn == 0) {
         return;
     }
@@ -552,8 +566,19 @@ static void Load (void)
     }
 
     for (I = 0; I < PCount; ++I) {
-        if (P[I].Name && !P[I].Static && !P[I].Main && OutsideKind (P[I].Name) >= 0) {
+        if (P[I].Name && !P[I].Static && !P[I].Main && Listed (P[I].Name) >= 0) {
             Replaced = P[I].Taken = 1;
+        }
+    }
+    for (I = 0; I < DefCount; ++I) {            /* .. in assembly code */
+        if (Listed (Defs[I].Name) >= 0) {
+            Replaced = P[Defs[I].N].Taken = 1;
+        }
+    }
+    for (I = 0; I < RCount; ++I) {              /* .. or one that a function of the library calls (_sysremove) */
+        int To = strcmp (R[I].File, "*") == 0 ? FindFn (R[I].Name, "") : -1;
+        if (To >= 0 && !P[To].Main) {
+            Replaced = P[To].Taken = 1;
         }
     }
     for (I = 0; I < RCount; ++I) {
@@ -603,6 +628,7 @@ static void Load (void)
                 if (To >= 0 && To != R[I].N) {
                     AddCall (&P[R[I].N], To);
                     P[To].Asm = 1;
+                    P[To].Taken |= !P[To].Main;             /* (perhaps in a table) */
                 }
                 if (To < 0) {
                     AddEscaped (R[I].Name);
@@ -634,7 +660,7 @@ static void Load (void)
     }
     for (I = 0; I < PCount; ++I) {
         if (P[I].Irq) {
-            Reach (I, 1);
+            Reach (I, ++Irqs);
         }
     }
     for (I = 0; I < PCount; ++I) {
@@ -646,9 +672,12 @@ static void Load (void)
         if (!P[I].InIrq) {                      /* (also what no one calls) */
             P[I].InMain = 1;
         }
+        P[I].Anytime |= P[I].InMain && P[I].InIrq;
     }
     Frames (0, 0, 0, &ZTotal, &ATotal);
-    Frames (1, ZTotal, ATotal, &ZTotal, &ATotal);
+    for (I = 1; I <= Irqs; ++I) {               /* one interrupt can come while another one runs (NMI) */
+        Frames (I, ZTotal, ATotal, &ZTotal, &ATotal);
+    }
 }
 
 static PFn* Known (const char* Name)
@@ -847,8 +876,9 @@ void N8_ProgFn (Fn* F)
     F->ArgSize = 0;
     if (N8_ProgOut) {                           /* how much would it like to have? */
         const Sym8* S;
-        F->Rec = K == 0 ? REC_NO : K->InMain && K->InIrq ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
+        F->Rec = K == 0 ? REC_NO : K->Anytime ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
         F->ZSize = 0x4000;
+        F->ASize = 0x8000;
         F->Fast = !F->Variadic && !F->IsMain && !LeavesByAsm (F);
         for (S = F->Locals; S; S = S->Next) {
             if (S->Param && S->Size != 1 && S->Size != 2 && S->Size != 4) {
@@ -869,7 +899,7 @@ void N8_ProgFn (Fn* F)
         F->Rec = REC_ANYTIME;
         return;
     }
-    F->Rec = K->InMain && K->InIrq ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
+    F->Rec = K->Anytime ? REC_ANYTIME : K->Cyclic ? REC_CALLS : REC_NO;
     F->Fast = IsFast (K);
     F->Slots = HasSlots (K);
     F->EM = SizeFor (K, 0);
@@ -1032,14 +1062,28 @@ static void PutAsm (const char* T)
 {
     const char* Begin = T;
     for (; *T; ++T) {
-        if (*T == '_' && T > Begin && strchr (" \t#<>(", T[-1])) {      /* (at the very beginning it is a label) */
+        if (*T == '_' && T > Begin && !IsWord (T[-1])) {        /* (at the very beginning it is a label) */
+            char Name[300];
+            const SymEntry* E;
+            const char* W = T;                  /* the word in front of it */
             int N = 1;
-            while (T[N] == '_' || (T[N] >= '0' && T[N] <= '9') || (T[N] >= 'a' && T[N] <= 'z') || (T[N] >= 'A' && T[N] <= 'Z')) {
+            while (IsWord (T[N])) {
                 ++N;
             }
-            fprintf (Info, "T %.*s\nC %.*s x .\n", N - 1, T + 1, N - 1, T + 1);
-            if (strchr ("#<>", T[-1])) {
-                fprintf (Info, "H %.*s -\n", N - 1, T + 1);
+            sprintf (Name, "%.*s", N <= 290 ? N - 1 : 290, T + 1);
+            E = FindGlobalSym (Name);
+            while (W > Begin && (W[-1] == ' ' || W[-1] == '\t')) {
+                --W;
+            }
+            while (W > Begin && IsWord (W[-1])) {
+                --W;
+            }
+            fprintf (Info, "T %s\n", Name);
+            if (E == 0 || IsTypeFunc (E->Type)) {
+                fprintf (Info, "C %s x .\n", Name);
+                if (strchr ("jJbB", *W) == 0) {  /* its address, perhaps for a vector */
+                    fprintf (Info, "H %s -\n", Name);
+                }
             }
             T += N - 1;
         }

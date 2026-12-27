@@ -166,6 +166,14 @@ void ProgInfoWrite (void)
                 PutName (F, 'D', Name);
             }
         }
+        /* .. and what they call: it may be a function of the program */
+        for (J = 0; IsTargetLib (O) && J < CollCount (&O->Imports); ++J) {
+            const Import* Imp = CollConstAt (&O->Imports, J);
+            const char* Name = GetString (Imp->Name);
+            if (Name[0] == '_') {
+                PutName (F, 'R', Name);
+            }
+        }
     }
 
     /* All that the other modules tell. The name of the module isn't used */
@@ -177,7 +185,10 @@ void ProgInfoWrite (void)
         fprintf (F, "A %u\n", I + 1);
         for (J = 0; J < CollCount (&O->Exports); ++J) {
             const Export* E = CollConstAt (&O->Exports, J);
-            PutName (F, 'D', GetString (E->Name));
+            const char* Name = GetString (E->Name);
+            if ((O->Header.Flags & OBJ_FLAGS_PROGINFO) || !(EndsWith (Name, "_16") || EndsWith (Name, "_16via"))) {
+                PutName (F, 'D', Name);
+            }
         }
         for (J = 0; J < CollCount (&O->Imports); ++J) {
             const Import* Imp = CollConstAt (&O->Imports, J);

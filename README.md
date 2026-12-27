@@ -122,7 +122,7 @@ The pointer is in X, the counter in Y. cc65 keeps all three variables on its sof
 **6502 and 65C02 with `--turbo`**
 
 - Functions are called as in cc65, so its libraries, the ready targets and your assembler files can be linked unchanged.
-- Say in your own assembler files what they do: with the line `; program-info: plain` at the top a file calls only the C functions that it names, and not in an interrupt. Without it the compiler must expect the worst. A start-up file of your own that calls `_main` and has no such line makes the program about 25 % slower.
+- Say in your own assembler files what they do: with the line `; program-info: plain` at the top a file calls only the C functions that it names, and not in an interrupt. Without it the compiler must expect the worst. A start-up file of your own that calls `_main` and has no such line makes the program 25 to 28 % slower.
 - On real hardware only small test programs have run, and only on a W65C02S (see [How it is tested](#how-it-is-tested)). No program made with `--turbo` has run on a real 6502, C64 or other ready target yet. For the C64, C128 and others we checked only that programs can be linked.
 
 **65816**
@@ -136,21 +136,20 @@ The pointer is in X, the counter in Y. cc65 keeps all three variables on its sof
 
 ## How it is tested
 
-For the 65816:
+With the present state of the compiler:
 
-- cc65's own test suite, compiled for the 65816. 12 of its 402 programs use things that are not supported there.
-- 47,500 random programs since the last change of the code generator, their results compared with those of gcc. 660 of them ran too long and were skipped, the other 46,840 gave the right result.
-- 400 of the random programs with a compiler built with gcc's address and undefined-behaviour checks: no memory error and no wrong result. The few constants that were shifted or multiplied beyond a signed number are repaired. (The check for null pointers given to `memcpy` with a length of 0 was off.)
-- Twelve complete programs (eleven games and a demo), compiled with it and run in an emulator. They are not part of this repository.
+- cc65's own test suite on all three CPUs, with five sets of options. 12 of its programs use things that the new code generators or the simulators do not support.
+- 40,000 random programs, their results compared with those of gcc: 20,000 for the 65816, 10,000 each for the 6502 and 65C02 with `--turbo`, each with three of seven sets of options. 341 of them ran too long and were skipped; no other result was different. A part of the programs also checks interrupts and `setjmp`, or that each volatile object is accessed as often as the source says.
+- The tests and 800 random programs with a compiler, assembler and linker built with gcc's address and undefined-behaviour checks: no memory error and no wrong result. (The check for null pointers given to `memcpy` with a length of 0 was off.)
+- The 26 programs of the benchmark on all three CPUs.
 
-`make test816` does this for all three CPUs: cc65's tests, 400 random programs and a small program for each error that was found so far.
+`make test816` repeats a part of it: cc65's tests, 400 random programs for each CPU and a small program for each error that was found so far.
 
-For the 6502 and 65C02 with `--turbo`:
+With earlier states:
 
-- cc65's own test suite on both CPUs, with five sets of options.
-- 80,000 random programs before the last change, which was a merge and new routines to multiply and divide, and 14,000 after it. About 600 of them ran too long and were skipped; no other result was different from gcc's. About a third of the programs also checks interrupts and `setjmp`, or that each volatile object is accessed as often as the source says.
-- Sixteen complete programs were compiled for the 65C02. The thirteen with tests of their own pass them, in an emulator or a simulator.
-- On a real W65C02S: the 26 programs of the benchmark, a test of multiplication and division, and 204 random programs, at up to 8 MHz and a part also at 1 and 4 MHz. All 1,141 runs gave gcc's result, and eight programs that were timed took as many cycles as in the simulator, within 0.7 %. These programs are small (up to 10 KB) and use no interrupts, input or output.
+- More than 140,000 random programs. They had gaps: a later review found errors that they could not show, for example in calls right behind a comparison and in accesses to volatile objects. These errors are repaired, and the random programs contain such code now.
+- Complete programs, mostly games, in an emulator or a simulator: twelve for the 65816 and thirteen for the 65C02 with `--turbo`. With the present state seventeen were compiled again, but not all played again. They are not part of this repository.
+- On a real W65C02S with `--turbo`: the 26 programs of the benchmark, a test of multiplication and division, and 204 random programs, at up to 8 MHz and a part also at 1 and 4 MHz. All 1,141 runs gave gcc's result, and eight programs that were timed took as many cycles as in the simulator, within 0.7 %. These programs are small (up to 10 KB) and use no interrupts, input or output.
 
 Tests are no proof: earlier versions had passed many of them and still had errors. If your program does something wrong, please open an issue with the smallest example you can make, the command you used and the output of `cl65 -V`.
 

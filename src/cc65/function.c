@@ -562,6 +562,11 @@ void NewFunc (SymEntry* Func, FuncDesc* D)
 
     /* If stack checking code is requested, emit a call to the helper routine */
     if (IS_Get (&CheckStack)) {
+        static int Warned = 0;
+        if (N8 && !Warned) {
+            Warning ("--check-stack does nothing with this code generator");
+            Warned = 1;
+        }
         g_stackcheck ();
     }
 

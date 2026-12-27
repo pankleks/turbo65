@@ -4,9 +4,13 @@ int v_BSS1; static int v_BSS2;
 int v_XX1; static int v_XX2;
 int f(void) {
     static int in_xx;
+#pragma static-locals(push,on)
+    char array[123];
+#pragma static-locals(pop)
 #pragma bss-name(push,"YY")
     static int in_yy;
-    return ++in_xx + ++in_yy;
+    array[in_xx & 7] = in_yy;
+    return ++in_xx + ++in_yy + array[in_yy & 7];
 }
 int v_YY1;
 #pragma bss-name(pop)

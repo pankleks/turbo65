@@ -34,6 +34,7 @@
 
 
 /* common */
+#include "segnames.h"
 #include "xmalloc.h"
 #include "xsprintf.h"
 
@@ -231,8 +232,12 @@ static void ParseAutoDecl (Declarator* Decl)
     /* Get the size of the variable */
     unsigned Size = SizeOf (Decl->Type);
 
-    /* Check if this is a variable on the stack or in static memory */
-    if (IS_Get (&StaticLocals) == 0 || N8) {
+    /* Check if this is a variable on the stack or in static memory. (The new
+    ** code generators find a place on their own, but not in a segment that
+    ** was given for arrays and structs)
+    */
+    if (IS_Get (&StaticLocals) == 0 ||
+        (N8 && !(IsCompound && strcmp (GetSegName (SEG_BSS), SEGNAME_BSS) != 0))) {
 
         /* Add the symbol to the symbol table. The stack offset we use here
         ** may get corrected later.

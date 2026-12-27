@@ -202,6 +202,15 @@ static unsigned f (unsigned x, unsigned y, unsigned z)
 }
 int main (void) { r = f (r, 3, 4) + f (r, 5, 6); return 0; }
 ''')
+    # arrays of functions that never run together
+    put('share.c', '''extern int use (char* p, int n);
+int f1 (int x) { char b[600]; return use (b, 600) + b[x]; }
+int f2 (int x) { char b[700]; return use (b, 700) + b[x]; }
+int f3 (int x) { char b[800]; return use (b, 800) + b[x]; }
+int main (void) { return f1 (1) + f2 (2) + f3 (3); }
+''')
+    put('use.c', 'int use (char* p, int n) { int i; for (i = 0; i < n; ++i) p[i] = i; return 1; }\n')
+    put('check.c', '#pragma check-stack (on)\nint f (int x) { return x + 1; }\nint main (void) { return f (2); }\n')
     put('full.c', '#pragma bss-name (push, "ZEROPAGE")\nchar big[40];\n#pragma bss-name (pop)\nint main (void) { return big[3]; }\n')
     cl = [tool('cl65'), '-t', 'sim816']
     all_c = ['my prog.c', 'two.c', 'add it.s']
@@ -239,6 +248,10 @@ int main (void) { r = f (r, 3, 4) + f (r, 5, 6); return 0; }
     none = [tool('cl65'), '-t', 'none', '--cpu', '65816', '-O']
     r, o, e = run([*none, '-m', 'zp.map', '-o', 'zp', 'zp.c'], w)
     check('a small zero page', r == 0 and e == b'')
+    r, o, e = run([*none, '-m', 'share.map', '-o', 'share', 'share.c', 'use.c'], w)
+    check('arrays share memory', r == 0 and int(re.search(r'\nBSS +\w+ +\w+ +(\w+)', open(os.path.join(w, 'share.map')).read())[1], 16) < 900)
+    r, o, e = run([*none, '-o', 'check', 'check.c'], w)
+    check('--check-stack', r == 0 and e.count(b'--check-stack') == 1)
     r, o, e = run([*none, '-o', 'full', 'full.c'], w)
     check('a full zero page', r != 0 and b'overflow' in e)
     with ThreadPoolExecutor(6) as ex:
@@ -284,7 +297,8 @@ int main (void) { r = f (r, 3, 4) + f (r, 5, 6); return 0; }
         if m: seg = m[1]
         m = re.match(r'_v_(\w+?)\d*:', l)
         if m: n += 1; check('segment of ' + m[0], m[1] == seg)
-    check('segments', r == 0 and n == 9)
+        if re.search(r'\.res\s+123', l): n += 1; check('segment of a local array with static-locals', seg == 'XX')
+    check('segments', r == 0 and n == 10)
     print('driver: ' + ('%d wrong' % len(bad) if bad else 'right'))
     if not bad: shutil.rmtree(os.path.join(WORK, 'driver'))      # (make checkstyle doesn't like names with spaces)
     return len(bad)

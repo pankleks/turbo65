@@ -30,7 +30,7 @@ The routines for all CPUs are new: they need fewer steps for small numbers, and 
 
 A program with them gets some 10 to 240 bytes longer, not with `--small`. The compiler for the 65816 calculates `a / b` and `a % b` of the same numbers once, uses short routines for numbers below 256, and multiplies instead of dividing a small number by a constant.
 
-The entries of the library are the same as before, and they use no other bytes of the zero page, with two exceptions: `itoa` also uses `ptr1` and `ptr4`, `ltoa` also `ptr4`. New modules, for those who link their own selection: `udiv16by8`, `udiv32by8` (runtime), `n8mul8`, `n8div8`, `n8ldivide`, `n8sdivide` (n816.lib).
+The entries of the library are the same as before, and they use no other bytes of the zero page, with two exceptions: `itoa` also uses `ptr1` and `ptr4`, `ltoa` also `ptr4`. New modules, for those who link their own selection: `udiv16by8`, `udiv32by8`, `mulhigh` (runtime), `n8mul8`, `n8div8`, `n8ldivide`, `n8sdivide` (n816.lib).
 
 ## Errors of cc65 that are repaired
 
@@ -39,11 +39,13 @@ They give wrong results without a message, mostly for all CPUs. The master branc
 - The value of `a op= b`, `++a` and of an assigned bit-field, for example of `(a <<= 5) ? 1 : 2` with a `char`.
 - Signed division by a power of two for negative numbers, conversions between `signed char` and `unsigned char`, constant expressions with more bits than the type has.
 - Bit-fields in comparisons, shifts, casts and `?:`; structs and arrays as results of `?:`.
+- `f ().n`, a member of a struct that a function returns in the registers: the members behind it were part of its value, and a bit-field was not taken out.
 - Reads of volatile objects and hardware registers that disappeared, or moved behind another access.
 - `a[i] = a[2] << 8` with `i == 2`: a read moved behind a write that changes the same memory.
 - Variables without a value went into the segment of a later `#pragma bss-name`.
 - The optimizer for the 6502 and the 65C02 lost flags and registers that were still needed: `OptStackOps`, `OptCmp1/3/7/8/9`, `OptTest1`, `OptTransfers1/3/4`, `OptPrecalc`, `OptShift2`, `OptStore5`, `OptLongAssign`, `OptLongCopy`, and the steps for boolean values and branches.
 - ld65: a library in a group that nothing is taken from made the linker stop, or lose the next library.
+- `cc65_udiv32by16r16()` lost a bit of the remainder for divisors above 32767.
 - `set_irq()` didn't save the runtime's variables if a module of the program has something in the zero page.
 
 These are the issues 3035, 3040, 3074, 3077, 3080, 3081, 3082, 3083, 3086 and 3088 of cc65, and errors that random programs found. The repairs are separate from the new code generator, so they can be offered to cc65.

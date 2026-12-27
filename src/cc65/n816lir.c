@@ -264,6 +264,8 @@ static int Length (const Ins* I, int M16)
             return 2;
         case AM_Y:
             return I->Zp && (!N8_Byte || I->Op == I_LDX) ? 2 : 3;
+        case AM_X:
+            return I->Zp && I->V >= 0 ? 2 : 3;
         default:
             return I->Zp ? 2 : 3;
     }
@@ -1979,6 +1981,8 @@ void N8_Print (const Fn* Fu, FILE* Out)
     for (I = 0; I < Fu->ICount; ++I) {
         const Ins* P = &Fu->I[I];
         char Opnd[600];
+        int W = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_CPX || P->Op == I_CPY ? P->X : P->M;
+        int Half;
         if (P->Op != I_REP && P->Op != I_SEP && !N8_Byte) {
             if (P->M != M) {
                 M = P->M;
@@ -2044,7 +2048,7 @@ void N8_Print (const Fn* Fu, FILE* Out)
             continue;
         }
         if (P->Sym) {
-            if (P->V && P->Mode == AM_IMM && P->L == 0) {
+            if (P->V && ((P->Mode == AM_IMM && P->L == 0) || (P->V < 0 && P->Mode != AM_MEM && P->Mode != AM_INDY && P->Mode != AM_IND))) {
                 sprintf (Opnd, ".loword(%.500s%+ld)", P->Sym, (long) P->V);    /* (it may be below 0) */
             } else if (P->V) {
                 sprintf (Opnd, "%.500s%+ld", P->Sym, (long) P->V);
@@ -2052,7 +2056,6 @@ void N8_Print (const Fn* Fu, FILE* Out)
                 sprintf (Opnd, "%.500s", P->Sym);
             }
         } else if (P->Mode == AM_IMM) {
-            int W = P->Op == I_LDX || P->Op == I_LDY || P->Op == I_CPX || P->Op == I_CPY ? P->X : P->M;
             sprintf (Opnd, W == 2 ? "$%04lX" : "$%02lX", (unsigned long) P->V & (W == 2 ? 0xFFFF : 0xFF));
         } else {
             sprintf (Opnd, P->Zp ? "$%02lX" : "$%04lX", (unsigned long) P->V);
@@ -2061,7 +2064,8 @@ void N8_Print (const Fn* Fu, FILE* Out)
             case AM_NONE: fprintf (Out, "\t%s\n", Names[P->Op]); break;
             case AM_ACC:  fprintf (Out, "\t%s\ta\n", Names[P->Op]); break;
             case AM_IMM:
-                fprintf (Out, "\t%s\t#%s%s%s\n", Names[P->Op], P->L == 1 ? "<(" : P->L == 2 ? ">(" : "", Opnd, P->L ? ")" : "");
+                Half = P->L ? P->L : P->Sym && W == 1;
+                fprintf (Out, "\t%s\t#%s%s%s\n", Names[P->Op], Half == 1 ? "<(" : Half ? ">(" : "", Opnd, Half ? ")" : "");
                 break;
             case AM_MEM:  fprintf (Out, "\t%s\t%s\n", Names[P->Op], Opnd); break;
             case AM_X:    fprintf (Out, "\t%s\t%s,x\n", Names[P->Op], Opnd); break;

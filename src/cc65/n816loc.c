@@ -712,7 +712,7 @@ void N8_Places (Fn* Func)
                 continue;
             }
         }
-        Find (R, LOC_OWN, OwnFirst, 0x4000);
+        Find (R, LOC_OWN, OwnFirst, OwnFirst + 0x4000);
         if (LOC_OFFS (V->Loc) + N8_ROOM (V) > F->OwnSize) {
             F->OwnSize = LOC_OFFS (V->Loc) + N8_ROOM (V);
         }

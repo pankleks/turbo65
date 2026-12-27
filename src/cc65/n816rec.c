@@ -52,6 +52,7 @@
 #include "expr.h"
 #include "n816.h"
 #include "segments.h"
+#include "segnames.h"
 #include "stackptr.h"
 #include "symentry.h"
 #include "symtab.h"
@@ -376,7 +377,8 @@ static Sym8* FindLabel (const char* Name, Fn* Of)
             } else {
                 S->Size = SizeOf (E->Type);
                 S->Open = N8_IsOpen (E->Type);
-                S->Zp = (E->Flags & SC_ZEROPAGE) != 0;
+                S->Zp = (E->Flags & SC_ZEROPAGE) != 0 || ((E->Flags & SC_TU_STORAGE) && (E->Flags & SC_TYPEMASK) == SC_NONE &&
+                                                          E->V.BssName && strcmp (E->V.BssName, SEGNAME_ZEROPAGE) == 0);
             }
         }
     }

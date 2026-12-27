@@ -103,6 +103,6 @@ jobs:
           - **macOS 11 or newer**, Intel and Apple processors. The programs are not signed; if macOS blocks them: `xattr -dr com.apple.quarantine turbo65`
           - **Linux:** x86-64, needs no other packages.
 
-          Each package was tested on its own system: small programs run in the simulators, and more than 500 test files give the same code on all three.
+          Each package was tested on its own system: small programs run in the simulators, and about 400 test files, each compiled for all three CPUs, give the same code on all three.
           END
           gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Turbo65 0.1 preview" --notes-file notes.md turbo65-* SHA256SUMS

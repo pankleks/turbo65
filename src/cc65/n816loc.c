@@ -395,15 +395,18 @@ static int PlaceFrom (int R)
 }
 
 static int Overlap (int R, int OnStack, int Loc)
-/* Does a place collide with that of a register living at the same time? */
+/* Does a place collide with that of a register living at the same time? 0: no, else no place in front of the result is free */
 {
-    int I;
+    int I, From = Loc;
     for (I = 0; I < F->VCount; ++I) {
         const VReg* V = &F->V[I];
         if (V->Loc >= 0 && V->Loc < LOC_REG && V->OnStack == OnStack && BIT_GET (Inter + R * Words, I) &&
             Loc < V->Loc + N8_ROOM (V) && V->Loc < Loc + N8_ROOM (&F->V[R])) {
-            return 1;
+            Loc = V->Loc + N8_ROOM (V);
         }
+    }
+    if (Loc != From) {
+        return Loc;
     }
     for (I = 0; I < Copies; ++I) {              /* a copy may have the same place, but not a part of it */
         int A = PlaceFrom (CopyA[I]), B = PlaceFrom (CopyB[I]);
@@ -411,7 +414,7 @@ static int Overlap (int R, int OnStack, int Loc)
         const VReg* V = &F->V[P];
         if (P != R && V->Loc >= 0 && V->Loc < LOC_REG && V->OnStack == OnStack && V->Loc != Loc &&
             Loc < V->Loc + N8_ROOM (V) && V->Loc < Loc + N8_ROOM (&F->V[R])) {
-            return 1;
+            return Loc + 1;
         }
     }
     return 0;
@@ -420,15 +423,16 @@ static int Overlap (int R, int OnStack, int Loc)
 static int Find (int R, int Kind, int From, int To)
 /* Look for a free place there */
 {
-    int L, Room = N8_ROOM (&F->V[R]);
+    int L, Next = 0, Room = N8_ROOM (&F->V[R]);
     if (N8_Byte && Kind == LOC_SCRATCH && From < 2) {
         From = 2;                       /* (sreg is for arguments and results) */
     }
     for (L = From; L + Room <= To; L += N8_Byte ? 1 : 2) {
-        if (Kind == LOC_SCRATCH && Room == 4 && (L & 3) != 2) {
+        if (Kind + L < Next || (Kind == LOC_SCRATCH && Room == 4 && (L & 3) != 2)) {
             continue;                   /* (not across the borders of the routines' operands) */
         }
-        if (!Overlap (R, 0, Kind + L)) {
+        Next = Overlap (R, 0, Kind + L);
+        if (Next == 0) {
             F->V[R].Loc = Kind + L;
             return 1;
         }
@@ -696,9 +700,10 @@ void N8_Places (Fn* Func)
             continue;
         }
         if (OnStackOnly (V)) {
-            int L = RegFirst;
-            while (Overlap (R, 1, L)) {
-                L += N8_Byte ? 1 : 2;
+            int L = RegFirst, Next;
+            while ((Next = Overlap (R, 1, L)) != 0) {
+                for (; L < Next; L += N8_Byte ? 1 : 2) {
+                }
             }
             V->OnStack = 1;
             V->Loc = L;

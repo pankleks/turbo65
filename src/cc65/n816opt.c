@@ -1537,6 +1537,7 @@ static int Thread (void)
 typedef struct { int64_t Min, Max; } Range;
 static Range* BIn = 0;                  /* for each block RCount ranges */
 static int* BVisits;                    /* 0: no way leads there */
+static char* BNew;                      /* its ranges have changed since it was looked at */
 static int RCount, RBlocks;
 static int64_t* Steps = 0;                 /* the numbers in the function: a range that grows goes on to the next one */
 static int StepCount, StepMax;
@@ -1663,15 +1664,22 @@ static int Learn (const Node* C, int True, Range* X)
     return R < 0 || R >= RCount || Limit (&X[R], True ? N_NE : N_EQ, 0, 0, 0);
 }
 
-static int Join (int B, const Range* X)
-/* One more way into the block. Did it change something? */
+static int Join (int B, int Back, const Range* X)
+/* One more way into the block. Did it change something? Back: from a later block. Each loop has such a way, only there a range must
+** not grow in small steps; what a condition says at the beginning of the loop stays as it is
+*/
 {
-    Range* In = BIn + B * RCount;
+    Range* In = BIn + (size_t) B * RCount;
     int I, J, Change = 0;
-    if (BVisits[B]++ == 0) {
+    int Far;
+    if (BVisits[B] == 0) {
+        BVisits[B] = 1;
         memcpy (In, X, RCount * sizeof (Range));
+        BNew[B] = 1;
         return 1;
     }
+    BVisits[B] += Back;
+    Far = Back && BVisits[B] > 4;
     for (I = 0; I < RCount; ++I) {
         int64_t Min, Max;
         if (X[I].Min >= In[I].Min && X[I].Max <= In[I].Max) {
@@ -1680,7 +1688,7 @@ static int Join (int B, const Range* X)
         Bounds (I, &Min, &Max);
         if (X[I].Min < In[I].Min) {
             int64_t To = X[I].Min;
-            if (BVisits[B] > 4) {
+            if (Far) {
                 To = Min;
                 for (J = 0; J < StepCount && BVisits[B] < 200; ++J) {
                     if (Steps[J] <= X[I].Min && Steps[J] > To) { To = Steps[J]; }
@@ -1690,7 +1698,7 @@ static int Join (int B, const Range* X)
         }
         if (X[I].Max > In[I].Max) {
             int64_t To = X[I].Max;
-            if (BVisits[B] > 4) {
+            if (Far) {
                 To = Max;
                 for (J = 0; J < StepCount && BVisits[B] < 200; ++J) {
                     if (Steps[J] >= X[I].Max && Steps[J] < To) { To = Steps[J]; }
@@ -1698,7 +1706,7 @@ static int Join (int B, const Range* X)
             }
             In[I].Max = To;
         }
-        Change = 1;
+        Change = BNew[B] = 1;
     }
     return Change;
 }
@@ -1709,8 +1717,8 @@ void N8_RangesAt (int B)
     int I;
     for (I = 0; I < RCount; ++I) {
         if (BVisits[B]) {
-            F->V[I].Min = BIn[B * RCount + I].Min;
-            F->V[I].Max = BIn[B * RCount + I].Max;
+            F->V[I].Min = BIn[(size_t) B * RCount + I].Min;
+            F->V[I].Max = BIn[(size_t) B * RCount + I].Max;
         } else {
             Bounds (I, &F->V[I].Min, &F->V[I].Max);
         }
@@ -1744,9 +1752,14 @@ void N8_FlowRanges (Fn* Func)
     F = Func;
     RCount = F->VCount;
     RBlocks = N8_BlockCount;
-    BIn = xrealloc (BIn, (RBlocks * RCount + 1) * sizeof (Range));
-    BVisits = xrealloc (BVisits, (RBlocks + 1) * sizeof (int));
-    memset (BVisits, 0, (RBlocks + 1) * sizeof (int));
+    if ((size_t) RBlocks * RCount > 4000000) {  /* (64 MB) nothing is known */
+        RBlocks = 0;
+    }
+    BIn = xrealloc (BIn, ((size_t) RBlocks * RCount + 1) * sizeof (Range));
+    BVisits = xrealloc (BVisits, (N8_BlockCount + 1) * sizeof (int));
+    memset (BVisits, 0, (N8_BlockCount + 1) * sizeof (int));
+    BNew = xrealloc (BNew, RBlocks + 1);
+    memset (BNew, 0, RBlocks + 1);
     StepCount = 0;
     for (I = 0; I < F->StCount; ++I) {
         NoteSteps (F->St[I]->A);
@@ -1756,16 +1769,17 @@ void N8_FlowRanges (Fn* Func)
         Bounds (I, &X[I].Min, &X[I].Max);
     }
     if (RBlocks) {
-        Join (0, X);
+        Join (0, 0, X);
     }
     do {
         Change = 0;
         for (B = 0; B < RBlocks; ++B) {
             const Block* K = &N8_Blocks[B];
             const Stmt* Last = F->St[K->End - 1];
-            if (BVisits[B] == 0) {
+            if (!BNew[B]) {
                 continue;
             }
+            BNew[B] = 0;
             N8_RangesAt (B);
             for (I = K->First; I < K->End; ++I) {
                 N8_RangesAfter (F->St[I]);
@@ -1780,7 +1794,7 @@ void N8_FlowRanges (Fn* Func)
                     Can = Learn (Last->A, I == 0 ? Last->Sense : !Last->Sense, X);
                 }
                 if (Can) {
-                    Change |= Join (K->Succ[I], X);
+                    Change |= Join (K->Succ[I], K->Succ[I] <= B, X);
                 }
             }
         }
@@ -1793,7 +1807,7 @@ void N8_FlowRanges (Fn* Func)
             Bounds (I, &X[I].Min, &X[I].Max);
         }
     }
-    for (B = 0; B < RBlocks; ++B) {
+    for (B = 0; B < N8_BlockCount; ++B) {
         const Block* K = &N8_Blocks[B];
         N8_RangesAt (B);
         for (I = K->First; I < K->End; ++I) {

@@ -1083,6 +1083,9 @@ static void ModuleInfo (void)
             CmdAddArg2 (&Cmd, "--program-info-lib", N816_LIB);
         }
         CmdAddArg2 (&Cmd, "--program-info-lib", TargetLib);
+        if (Small && !OtherTargetLib) {
+            CmdAddArg2 (&Cmd, "--program-info-lib", SMALL_LIB);
+        }
     }
     for (I = 0; I < LD65.FileCount; ++I) {
         if (LD65.Files[I]) {

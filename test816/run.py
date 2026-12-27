@@ -212,6 +212,15 @@ int main (void) { return f1 (1) + f2 (2) + f3 (3); }
     put('use.c', 'int use (char* p, int n) { int i; for (i = 0; i < n; ++i) p[i] = i; return 1; }\n')
     put('check.c', '#pragma check-stack (on)\nint f (int x) { return x + 1; }\nint main (void) { return f (2); }\n')
     put('full.c', '#pragma bss-name (push, "ZEROPAGE")\nchar big[40];\n#pragma bss-name (pop)\nint main (void) { return big[3]; }\n')
+    # what is known of the library's functions: also with an exit() of the program's own and with the short routines
+    put('known.c', '''#include <string.h>
+static char s[20], t[20];
+static int one (int a, int b) { return a - b; }
+static int two (int a, int b) { return strcmp (s, t) ? a : b; }
+static int walk (int n, int (*f) (int, int)) { int i, r = 0; for (i = 1; i < n; ++i) { strcpy (s, t); r += f (i, n) * n; } return r; }
+int main (void) { return walk (3, one) + walk (4, two); }
+''')
+    put('start.s', '; program-info: plain\n        .import _main\n        .export _exit\n        .export __STARTUP__ : absolute = 1\n_exit:  jsr _main\n        rts\n')
     cl = [tool('cl65'), '-t', 'sim816']
     all_c = ['my prog.c', 'two.c', 'add it.s']
     bad = []
@@ -252,6 +261,12 @@ int main (void) { return f1 (1) + f2 (2) + f3 (3); }
     check('arrays share memory', r == 0 and int(re.search(r'\nBSS +\w+ +\w+ +(\w+)', open(os.path.join(w, 'share.map')).read())[1], 16) < 900)
     r, o, e = run([*none, '-o', 'check', 'check.c'], w)
     check('--check-stack', r == 0 and e.count(b'--check-stack') == 1)
+    sizes = []
+    for i, more in enumerate((['-Oirs', '--codesize', '50'], ['--small'], ['--small', 'start.s'])):
+        run([*none[:-1], '-m', 'known%d.map' % i, '-o', 'known', *more, 'known.c'], w)
+        m = re.search(r'\nknown\.c\S*:\n((?: .*\n)+)', open(os.path.join(w, 'known%d.map' % i)).read())
+        sizes.append(m and re.findall(r'(\w+) +Offs=\w+ +Size=(\w+)', m[1]))
+    check('the same code with a start-up file and with --small', sizes[0] and sizes[0] == sizes[1] == sizes[2])
     r, o, e = run([*none, '-o', 'full', 'full.c'], w)
     check('a full zero page', r != 0 and b'overflow' in e)
     with ThreadPoolExecutor(6) as ex:

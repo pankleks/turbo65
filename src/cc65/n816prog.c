@@ -228,6 +228,12 @@ static int OutsideKind (const char* Name)
     return K < 0 && Defined (Name, "_16") >= 0 ? 'N' : K;
 }
 
+static int Returns (const char* Name)
+/* exit() of a start-up file: nobody needs his variables after it */
+{
+    return strcmp (Name, "exit") != 0;
+}
+
 static int Replaced;                    /* the program has its own version of a library function (write, malloc): others may call it */
 
 static int CallsBack (const char* Name)
@@ -571,13 +577,13 @@ static void Load (void)
         }
     }
     for (I = 0; I < DefCount; ++I) {            /* .. in assembly code */
-        if (Listed (Defs[I].Name) >= 0) {
+        if (Returns (Defs[I].Name) && Listed (Defs[I].Name) >= 0) {
             Replaced = P[Defs[I].N].Taken = 1;
         }
     }
     for (I = 0; I < RCount; ++I) {              /* .. or one that a function of the library calls (_sysremove) */
         int To = strcmp (R[I].File, "*") == 0 ? FindFn (R[I].Name, "") : -1;
-        if (To >= 0 && !P[To].Main) {
+        if (To >= 0 && !P[To].Main && Returns (R[I].Name)) {
             Replaced = P[To].Taken = 1;
         }
     }
@@ -628,7 +634,7 @@ static void Load (void)
                 if (To >= 0 && To != R[I].N) {
                     AddCall (&P[R[I].N], To);
                     P[To].Asm = 1;
-                    P[To].Taken |= !P[To].Main;             /* (perhaps in a table) */
+                    P[To].Taken |= !P[To].Main && (P[To].Name || Returns (R[I].Name));      /* (perhaps in a table) */
                 }
                 if (To < 0) {
                     AddEscaped (R[I].Name);

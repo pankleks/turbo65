@@ -238,13 +238,17 @@ int N8_MayAlias (const Node* L, int LSize, const Node* S, int SSize)
         return 0;
     }
     if ((XSym && YSym) || (X.Base == 0 && Y.Base == 0) || (X.Base && Y.Base && !XSym && !YSym && N8_SameTree (X.Base, Y.Base))) {
+        /* The distance modulo 65536: in a large array -25536 is 40000. What is next to the base is so for sure, no object is that large */
         int64_t G = Gcd (X.Step, Y.Step);
-        int64_t D = Y.Off - X.Off;
-        if (G == 0) {
-            return D < LSize && -D < SSize;
+        int64_t Wrap = llabs (X.Off) > 500 || llabs (Y.Off) > 500 ? 0x10000 : 0;
+        int64_t D = Y.Off - X.Off - Wrap;
+        for (; D <= Y.Off - X.Off + Wrap; D += 0x10000) {
+            int64_t E = G ? ((D % G) + G) % G : D;
+            if (G ? E < LSize || E + SSize > G : E < LSize && -E < SSize) {
+                return 1;
+            }
         }
-        D = ((D % G) + G) % G;
-        return !(D >= LSize && D + SSize <= G);
+        return 0;
     }
     if ((X.Base == 0 && X.Step == 0 && YSym) || (Y.Base == 0 && Y.Step == 0 && XSym)) {
         return 0;                       /* a number as the address, and a variable */

@@ -1610,21 +1610,13 @@ static void StructRef (ExprDesc* Expr)
         }
 
         /* Generate a shift to get the field in the proper position in the
-        ** primary. For bit fields, mask the value.
+        ** primary. LoadExpr extracts a bit-field from its byte or word.
         */
         BitOffs = Field.V.Offs * CHAR_BITS;
-        if (SymIsBitField (&Field)) {
-            BitOffs += Field.Type->A.B.Offs;
-            g_asr (Flags, BitOffs);
-            /* Mask the value. This is unnecessary if the shift executed above
-            ** moved only zeroes into the value.
-            */
-            if (BitOffs + Field.Type->A.B.Width != FieldSize * CHAR_BITS) {
-                g_and (CF_INT | CF_UNSIGNED | CF_CONST,
-                       (0x0001U << Field.Type->A.B.Width) - 1U);
-            }
-        } else {
-            g_asr (Flags, BitOffs);
+        g_asr (Flags, BitOffs);
+        if (FieldSize == SIZEOF_CHAR && IsClassInt (Field.Type) && !IsTypeFragBitField (Field.Type)) {
+            /* Other members are above a char */
+            g_typecast (CG_TypeOf (Field.Type), Flags & ~CF_CONST);
         }
 
         /* Use the new type */

@@ -136,6 +136,12 @@ For the 6502 and 65C02 with `--turbo`:
 
 `make test816` runs cc65's tests, 300 random programs and a small program for each error that was found so far.
 
+For the 6502 and 65C02 with `--turbo`:
+
+- cc65's own test suite on both CPUs, with five sets of options.
+- 80,000 random programs before the last change, which was a merge and new routines to multiply and divide, and 14,000 after it. About 600 of them ran too long and were skipped; no other result was different from gcc's. About a third of the programs also checks interrupts and `setjmp`, or that each volatile object is accessed as often as the source says.
+- Sixteen complete programs were compiled for the 65C02. The thirteen with tests of their own pass them, in an emulator or a simulator.
+
 Tests are no proof: earlier versions had passed many of them and still had errors. If your program does something wrong, please open an issue with the smallest example you can make, the command you used and the output of `cl65 -V`.
 
 ## Plans

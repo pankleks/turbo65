@@ -15,7 +15,7 @@ driver  what cl65 does with a program: names with spaces, assembly files,
         libraries, -c, errors, parallel calls, a full zero page.
 irq     a C function that is called in interrupts.
 faults  the programs that were compiled wrongly once.
-fuzz    300 random programs of three kinds (fuzz.py runs more of them).
+fuzz    400 random programs of four kinds (fuzz.py runs more of them).
 
 Without a name: all. Needs the tools, the library sim816 and gcc or clang
 (environment: HOSTCC).
@@ -382,7 +382,7 @@ def run_fuzz(seed, n, some, a):
     return r
 
 def fuzz(a):
-    return sum(run_fuzz(seed, 100, 3, a) != 0 for seed in (1, 10000000, 20000000))
+    return sum(run_fuzz(seed, 100, 3, a) != 0 for seed in (1, 10000000, 20000000, 30000000))
 
 ALL = [golden, driver, irq, faults, suite, fuzz]
 

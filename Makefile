@@ -92,13 +92,16 @@ sorted:
 checksp:
 	@$(MAKE) -C .github/checks --no-print-directory $@
 
-# runs the tests for the 65816 code generator, requires python3 and gcc or clang
+# runs the tests for the code generators of the 65816, 65C02 and 6502 (--turbo), requires python3 and gcc or clang
 test816: bin
 	@$(MAKE) -C libsrc               --no-print-directory n816
 	@$(MAKE) -C libsrc               --no-print-directory sim816
 	@$(MAKE) -C libsrc               --no-print-directory sim65c02
+	@$(MAKE) -C libsrc               --no-print-directory sim6502
 	@$(MAKE) -C libsrc               --no-print-directory none
 	@python3 test816/run.py $(if $(JOBS),--jobs $(JOBS))
+	@python3 test816/run.py --cpu 65C02 $(if $(JOBS),--jobs $(JOBS))
+	@python3 test816/run.py --cpu 6502 $(if $(JOBS),--jobs $(JOBS))
 
 # runs regression tests, requires libtest target libraries
 test:

@@ -3635,7 +3635,11 @@ static void Entry (void)
                 StoreReg (Last->R, 2);
             }
         } else {
+            int Op = F->ICount ? F->I[F->ICount - 1].Op : I_LABEL;
             SetA (Last, 2);
+            if (F->LastSize > 1 && Op != I_TAX && Op != I_TAY) {
+                Flags = 0;              /* (those of the caller, who may have compared A with something, or those of XBA) */
+            }
         }
     }
     /* a struct in the registers whose second member is used */

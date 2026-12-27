@@ -324,7 +324,7 @@ def irq(a):
 
 # ---- the proofs of faults that were found once
 
-FILES = {'cbm': ['cbk.c', 'cb.s'], 'm1a': ['m1b.c'], 'irq1': ['onirq.s'], 'irq2': ['onirq.s'], 'irq3': ['irq3.s'], 'key': ['key.s'],
+FILES = {'cbm': ['cbk.c', 'cb.s'], 'm1a': ['m1b.c'], 'irq1': ['onirq.s'], 'irq2': ['onirq.s'], 'irq3': ['irq3.s'], 'key': ['key.s'], 'entry': ['entry2.c'],
          'lib1': ['lib1.s'], 'pair': ['pairb.c'], 'table': ['table.s']}
 ARGS = {'bank': ['--one-bank'], 'arr': ['--one-bank'], 'neg': ['--one-bank'], 'ptr': ['--one-bank'], 'stride': ['--one-bank'],
         'irq1': ['--irq-random', '400'], 'irq2': ['--irq-random', '100'], 'irq3': ['--irq', '20011']}
